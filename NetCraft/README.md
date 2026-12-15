@@ -306,8 +306,12 @@ python3 NetCraft/builder.py
 
 This requires Python 3 and a C compiler and creates `data/netcraft.db` for
 Compose. The central plaza has a boardwalk linking four tiered fountains,
-flower beds and benches around the spawn avenues. A dragon flies above the
-green coin, four garden islands and eight outer islands connected by bridges.
+flower beds and benches around the spawn avenues. An antlered jade dragon
+flies over the city. Take a side bridge off a spawn avenue to visit the two
+northern step pyramids or the two southern pagoda districts. Each pyramid
+has ground-level passages and gold stairs to a rooftop temple. The southern
+crossroads run under giant green BCH globes, separate from the seven
+star-marked garden orbs. All four districts also connect to the outer loop.
 The four outer landmarks, 108 blocks from the center, include a glass observatory, a
 lagoon and waterfall, ruined arches, and a grove. The park is at `y=180`;
 only verified admins can fly up using double-tap Space. To add
@@ -323,9 +327,9 @@ To add the park to a world that already exists, stop the server, back up its
 database, and run `python3 NetCraft/builder.py --add-park data/netcraft.db`.
 Existing block, light and sign edits are preserved; park blocks at those
 positions are skipped, so existing edits may leave gaps or obstruct paths.
-On an older park this adds fountains and benches in unoccupied spaces but
-keeps the existing lawn instead of replacing it with boardwalk planks. Use
-a fresh database for the full layout. Restart the server
+To extend an older park without overlaying its dragon, append
+`--park-module city --park-module bridges`. Existing rails can still block
+new bridge entrances. Use a fresh database for the full layout. Restart the server
 to load changes; do not run the builder while it runs.
 
 #### Terrain modules

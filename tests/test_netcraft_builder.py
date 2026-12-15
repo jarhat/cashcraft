@@ -99,7 +99,33 @@ class PreviewWorldTests(unittest.TestCase):
 
         outer = {(x, z) for x in (-108, 0, 108) for z in (-108, 0, 108) if x or z}
         self.assertTrue(outer <= walk((108, 0), perimeter_only=True))
-        self.assertTrue(outer | {(-53, 0), (53, 0), (0, -53), (0, 53)} <= walk((0, 0)))
+        districts = {(sx * 54, sz * 54) for sx, sz in builder.CORNER_SIGNS}
+        self.assertTrue(outer | districts | {(-53, 0), (53, 0), (0, -53), (0, 53)} <= walk((0, 0)))
+
+    def test_temple_stairs_and_cash_globes(self):
+        city = builder.make_park({}, ["city"])
+        self.assertTrue(city.keys().isdisjoint(builder.make_park({}, ["dragon"])))
+        floor = builder.SKY_Y
+        for cx in (-54, 54):
+            for rise in range(1, 15):
+                step = (cx + 5, floor + rise, -54 + 23 - rise)
+                self.assertEqual(city[step], builder.COLOR_GOLD)
+                x, y, z = step
+                for dy in (1, 2):
+                    self.assertNotIn((x, y + dy, z), city)
+            for side in (-1, 1):
+                # Read the visible face, not a mark buried inside the sphere.
+                pixels = []
+                for dy in range(4, -5, -1):
+                    row = ""
+                    for dx in range(-5, 6):
+                        color = next(city[cx + side * dx, floor + 15 + dy, 54 + side * depth]
+                                     for depth in range(10, 0, -1)
+                                     if (cx + side * dx, floor + 15 + dy, 54 + side * depth) in city)
+                        row += "#" if color == builder.COLOR_WHITE else "."
+                    pixels.append(row.strip("."))
+                self.assertEqual(pixels, ["#.#", "######", "#...#", "#...#", "####",
+                                          "#...#", "#...#", "######", "#.#"])
 
     def test_sculpture_modules_are_independent_and_scaled(self):
         dragon = builder.make_park({}, ["dragon"])

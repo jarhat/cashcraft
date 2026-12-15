@@ -1,4 +1,4 @@
-"""Build the CashToken sky park or apply modular terrain files offline.
+"""Build the Bitcoin Cash sky city or apply modular terrain files offline.
 
 Run before starting the server:
 
@@ -14,7 +14,7 @@ saved blocks, lights and signs are preserved. For targeted changes to saved
 blocks, use --apply-terrain with --replace-blocks and reviewed JSON modules.
 Repeat --park-module to build only selected features from the built-in park.
 Selections do not add dependencies: orbs sit on the gardens, and bridges
-connect the plaza, gardens, landmarks and terraces.
+connect the plaza, gardens, city, landmarks and terraces.
 Building park modules requires a C compiler; applying JSON terrain does not.
 Coordinates are [x, y, z]. Block IDs match NetCraft/src/item.h.
 """
@@ -57,6 +57,7 @@ YELLOW_FLOWER = 18
 RED_FLOWER = 19
 COLOR_WHITE = 32
 COLOR_GOLD = 36
+COLOR_LIME = 37
 COLOR_CYAN = 41
 COLOR_PURPLE = 42
 COLOR_BLUE = 43
@@ -73,6 +74,8 @@ WORLD_Z_MIN = -124
 WORLD_Z_MAX = 124
 SKY_Y = 180
 OUTER_ISLAND_DISTANCE = 108
+DISTRICT_DISTANCE = OUTER_ISLAND_DISTANCE // 2
+DISTRICT_RADIUS = 35
 TOWER_Z = -12
 DONATION_ADDRESS = ""  # Set a Bitcoin Cash donation address before building the QR.
 DONATION_QR_Z = 24
@@ -178,7 +181,7 @@ def pyramid(x1, x2, y, z1, z2, fill=False):
     x1, x2 = sorted((x1, x2))
     z1, z2 = sorted((z1, z2))
     result = set()
-    while x2 >= x1 and z2 >= z2:
+    while x2 >= x1 and z2 >= z1:
         result |= cuboid(x1, x2, y, y, z1, z2, fill)
         y, x1, x2, z1, z2 = y + 1, x1 + 1, x2 - 1, z1 + 1, z2 - 1
     return result
@@ -449,61 +452,76 @@ def ellipsoid(cx, cy, cz, rx, ry, rz):
 
 
 def draw_dragon(put, box, floor):
-    """A blue storm dragon with a sweeping spine, feathered fins and a plated belly."""
-    head, tail = -94, 108
+    """A jade sky serpent with scalloped scales and a tapering flame crest."""
+    head, tail = -94, 119
 
     def spine(x):
-        return (floor + 46 + round(12 * math.cos((x - 12) / 40)),
-                round(36 * math.sin((x + 14) / 30)))
+        return (floor + 49 + round(9 * math.cos(x / 31)),
+                round(43 * math.sin((x + 14) / 26)))
 
     for x in range(head, tail + 1):
         y, z = spine(x)
-        radius = max(2, min(8, (tail + 14 - x) // 12))
+        radius = min(8, 1 + (tail - x) // 10)
         for dy in range(-radius, radius + 1):
             width = math.isqrt(radius**2 - dy**2)
             for dz in range(-width, width + 1):
                 if dy <= -radius + 2:
                     block = COLOR_WHITE if x % 7 == 0 else COLOR_GOLD
-                elif abs(dz) >= width - 1 and (x + 2 * (dy % 3)) % 7 < 2:
-                    block = COLOR_CYAN
+                elif (x + abs(dy % 6 - 3)) % 8 < 2:
+                    block = COLOR_LIME
                 else:
-                    block = COLOR_BLUE
+                    block = COLOR_GREEN
                 put(x, y + dy, z + dz, block)
-        if (x - head) % 5 < 3 and x < tail - 12:
-            for rise in range(1, min(7, radius + 2)):
-                for dz in range(-1, 2):
-                    put(x, y + radius + rise, z + dz,
-                        COLOR_WHITE if rise >= 5 else COLOR_PURPLE)
+        if (x - head) % 7 == 0:
+            for rise in range(min(7, radius + 2)):
+                box(x + rise, x + rise + 2, y + radius + rise, y + radius + rise,
+                    z - 1, z + 1, COLOR_GOLD if rise >= 4 else COLOR_RED)
 
-    y, z = spine(head)
-    for x, py, pz in ellipsoid(head - 3, y + 1, z, 12, 9, 10):
-        put(x, py, pz, COLOR_PURPLE if py >= y + 6 else COLOR_BLUE)
-    for x, py, pz in ellipsoid(head - 13, y - 2, z, 9, 5, 7):
-        put(x, py, pz, COLOR_CYAN if py >= y - 2 else COLOR_BLUE)
-    for side in (-1, 1):
-        # Eye sockets, nostrils, and backward-swept crest blades.
-        box(head - 10, head - 5, y + 2, y + 5, z + side * 7, z + side * 10, COLOR_PURPLE)
-        box(head - 9, head - 6, y + 3, y + 4, z + side * 10, z + side * 10, COLOR_WHITE)
-        put(head - 8, y + 3, z + side * 11, COLOR_BLACK)
-        put(head - 18, y + 1, z + side * 4, COLOR_BLACK)
-        for step in range(14):
-            cx, cy, cz = head - 6 + step, y + 7 + step // 2, z + side * (5 + step // 2)
-            box(cx, cx, cy - 1, cy + 1, cz, cz + side, COLOR_WHITE if step > 7 else COLOR_PURPLE)
-
-    for root, span in ((-61, 31), (60, 24), (100, 11)):
+    for root in (-55, 53):
+        y, z = spine(root)
         for side in (-1, 1):
-            for feather in range(5):
-                length = span - feather * 3
-                if length < 3:
-                    break
-                start = root + feather * 3
-                y, z = spine(start)
-                for step in range(length + 1):
-                    x = start + step // 2
-                    py = y - 1 + step // 4
-                    pz = z + side * step
-                    box(x, x + (2 if step < length - 2 else 1), py - 1, py, pz, pz,
-                        COLOR_WHITE if step >= length - 2 else COLOR_CYAN if feather % 2 else COLOR_PURPLE)
+            for step in range(15):
+                x = root + 4 - abs(step - 6)
+                pz = z + side * (step + 4)
+                box(x - 2, x + 2, y - step - 1, y - step + 2, pz, pz + side, COLOR_GREEN)
+            for toe in (-1, 0, 1):
+                for step in range(6):
+                    pz = z + side * 18 + toe * (2 + step // 2)
+                    box(x - step - 1, x - step, y - 14 - step // 3, y - 13,
+                        pz, pz + side, COLOR_WHITE if step >= 4 else COLOR_GOLD)
+
+    draw_dragon_head(put, box, head, *spine(head))
+
+
+def draw_dragon_head(put, box, head, y, z):
+    for x, py, pz in ellipsoid(head - 3, y + 1, z, 12, 9, 10):
+        put(x, py, pz, COLOR_LIME if py >= y + 6 else COLOR_GREEN)
+    for x, py, pz in ellipsoid(head - 13, y - 2, z, 9, 5, 7):
+        put(x, py, pz, COLOR_GOLD if py < y - 3 else COLOR_GREEN)
+    box(head - 22, head - 10, y - 4, y - 3, z - 6, z + 6, COLOR_BLACK)
+    for side in (-1, 1):
+        cheek = z + side * 10
+        box(head - 11, head - 5, y + 2, y + 5, z + side * 6, cheek, COLOR_WHITE)
+        box(head - 10, head - 7, y + 2, y + 4, cheek, cheek, COLOR_CYAN)
+        box(head - 9, head - 9, y + 2, y + 4, cheek, cheek, COLOR_BLACK)
+        box(head - 20, head - 18, y + 1, y + 1, z + side * 3, z + side * 4, COLOR_BLACK)
+        for tooth in (-19, -13):
+            box(head + tooth, head + tooth + 1, y - 4, y - 2, z + side * 6, z + side * 6, COLOR_WHITE)
+        # Forked antlers and a fan of swept cheek tufts.
+        for step in range(17):
+            cx, cy, cz = head - 4 + step, y + 6 + step // 2, z + side * (4 + step // 2)
+            box(cx, cx, cy - 1, cy + 1, cz, cz + side, COLOR_GOLD)
+            if step in (5, 11):
+                box(cx, cx, cy, cy + 5, cz, cz + side, COLOR_WHITE)
+            for tuft in (-1, 0, 1):
+                py = y + tuft * (3 + step // 3)
+                pz = cheek + side * (step // 2 - 2)
+                box(cx, cx, py - 1, py + 1, pz, pz + side, COLOR_RED if step < 12 else COLOR_GOLD)
+        for step in range(37):
+            cx = head - 19 + step // 2
+            cy = y - 1 + round(5 * math.sin(step / 5))
+            cz = z + side * (4 + step)
+            box(cx, cx + 1, cy, cy + 1, cz, cz, COLOR_WHITE)
 
 
 ORB_PIPS = {
@@ -534,6 +552,114 @@ def draw_orbs(put, box, floor):
                     put(x + dx, y + b, z + dz, COLOR_RED)
 
 
+BCH_MARK = (
+    "...#.#...",
+    ".######..",
+    "...#...#.",
+    "...#...#.",
+    "...####..",
+    "...#...#.",
+    "...#...#.",
+    ".######..",
+    "...#.#...",
+)
+
+
+def draw_cash_globe(put, box, floor, cx, cz):
+    """Suspend a double-sided BCH globe over the crossing on four golden piers."""
+    cy = floor + 15
+    for sx, sz in CORNER_SIGNS:
+        x, z = cx + sx * 5, cz + sz * 5
+        box(x, x, floor + 1, floor + 8, z, z, COLOR_GOLD)
+    for point in circle_y(cx, floor + 8, cz, 7):
+        put(*point, COLOR_GOLD)
+    for x, y, z in sphere(cx, cy, cz, 10):
+        dx, dy, dz = x - cx, y - cy, z - cz
+        if abs(dz) >= 7:
+            # Read from either street, with the top leaning left.
+            col = 4 + (dx if dz > 0 else -dx) + round(dy / 4)
+            row = 4 - dy
+            marked = 0 <= row < 9 and 0 <= col < 9 and BCH_MARK[row][col] == "#"
+            block = COLOR_WHITE if marked else COLOR_GREEN
+        else:
+            block = COLOR_GOLD if abs(dz) in (0, 6) else COLOR_LIME
+        put(x, y, z, block)
+
+
+def draw_pavilion(put, box, floor, cx, cz, levels, roof):
+    for level in range(levels):
+        base = floor + level * 7
+        for sx, sz in CORNER_SIGNS:
+            x, z = cx + sx * 3, cz + sz * 3
+            box(x, x, base + 1, base + 5, z, z, COLOR_RED)
+            box(x, x, base + 5, base + 5, z - 1, z + 1, COLOR_GOLD)
+            put(cx + sx * 5, base + 7, cz + sz * 5, COLOR_GOLD)
+        if level:
+            for x, y, z in cuboid(cx - 3, cx + 3, base + 1, base + 4, cz - 3, cz + 3, False):
+                if abs(x - cx) != 3 or abs(z - cz) != 3:
+                    put(x, y, z, GLASS if y in (base + 2, base + 3) else PLANK)
+        box(cx - 5, cx + 5, base + 6, base + 6, cz - 5, cz + 5, roof)
+        box(cx - 4, cx + 4, base + 7, base + 7, cz - 4, cz + 4, PLANK)
+    top = floor + levels * 7
+    for point in pyramid(cx - 3, cx + 3, top + 1, cz - 3, cz + 3, fill=True):
+        put(*point, roof)
+    put(cx, top + 5, cz, COLOR_GOLD)
+
+
+def draw_temple(put, box, floor, cx, cz, roof):
+    # Leave a vaulted crossroad inside the stepped shell. Gold stairs flank each gate.
+    for x, y, z in pyramid(cx - 22, cx + 22, floor + 1, cz - 22, cz + 22):
+        rise = y - floor
+        lane = min(abs(x - cx), abs(z - cz))
+        if rise > 14 or (lane <= 2 and rise <= 5):
+            continue
+        block = COLOR_GOLD if 4 <= lane <= 6 else roof if rise % 4 == 0 else COLOR_WHITE
+        put(x, y, z, block)
+        if rise > 1 and (lane > 2 or rise > 6):
+            put(x, y - 1, z, COBBLE)
+    box(cx - 8, cx + 8, floor + 14, floor + 14, cz - 8, cz + 8, CEMENT)
+    draw_pavilion(put, box, floor + 14, cx, cz, 2, roof)
+    for sx, sz in CORNER_SIGNS:
+        x, z = cx + sx * 6, cz + sz * 6
+        for point in cylinder_y(x, floor + 1, floor + 13, z, 2, fill=True):
+            put(*point, COLOR_RED)
+
+
+def draw_district_island(put, floor, cx, cz, trim):
+    for dx in range(-DISTRICT_RADIUS, DISTRICT_RADIUS + 1):
+        for dz in range(-DISTRICT_RADIUS, DISTRICT_RADIUS + 1):
+            edge = min(DISTRICT_RADIUS - max(abs(dx), abs(dz)), 51 - abs(dx) - abs(dz))
+            if edge < 0:
+                continue
+            x, z = cx + dx, cz + dz
+            lane = min(abs(dx), abs(dz))
+            block = CEMENT if lane <= 2 else COLOR_GOLD if lane == 3 else GRASS
+            put(x, floor, z, block)
+            # A hollow, terraced stone keel keeps the large islands light.
+            depth = 1 + edge // 2
+            put(x, floor - depth, z, COBBLE if depth % 4 else trim)
+            if edge % 2 == 0 and depth > 1:
+                put(x, floor - depth + 1, z, STONE)
+
+
+def draw_city(put, box, floor):
+    for sx, sz in CORNER_SIGNS:
+        cx, cz = sx * DISTRICT_DISTANCE, sz * DISTRICT_DISTANCE
+        roof = COLOR_BLUE if sx < 0 else COLOR_GREEN
+        draw_district_island(put, floor, cx, cz, roof)
+        if sz < 0:
+            draw_temple(put, box, floor, cx, cz, roof)
+            for side in (-1, 1):
+                for offset in (-11, 11):
+                    draw_tree(put, box, floor, cx + side * 29, cz + offset)
+                    draw_tree(put, box, floor, cx + offset, cz + side * 29)
+        else:
+            draw_cash_globe(put, box, floor, cx, cz)
+            for i, j in CORNER_SIGNS:
+                for dx, dz, levels in ((13, 13, 3), (27, 13, 2), (13, 27, 1)):
+                    draw_pavilion(put, box, floor, cx + i * dx, cz + j * dz, levels, roof)
+
+
 def draw_bridge(put, floor, axis, first, last, lane=0):
     for distance in range(min(first, last), max(first, last) + 1):
         for offset in range(-2, 3):
@@ -554,6 +680,12 @@ def draw_bridges(put, _box, floor):
         draw_bridge(put, floor, axis, side * (GARDEN_DISTANCE + 9), side * (outer - 12))
         for lane_side in (-1, 1):
             draw_bridge(put, floor, axis, lane_side * 12, lane_side * (outer - 12), side * outer)
+    # Start at the rails, not the middle of the intersecting boardwalks.
+    for sx, sz in CORNER_SIGNS:
+        for axis, side, lane in (("x", sx, sz), ("z", sz, sx)):
+            draw_bridge(put, floor, axis, side * 2, side * 24, lane * 36)
+            draw_bridge(put, floor, axis, side * (DISTRICT_DISTANCE + DISTRICT_RADIUS),
+                        side * (outer - 2), lane * DISTRICT_DISTANCE)
 
 
 def draw_tree(put, box, floor, x, z):
@@ -632,6 +764,7 @@ PARK_MODULES = {
     "gardens": draw_gardens,
     "landmarks": draw_outer_islands,
     "terraces": draw_terraces,
+    "city": draw_city,
     "bridges": draw_bridges,
     "dragon": draw_dragon,
     "orbs": draw_orbs,
