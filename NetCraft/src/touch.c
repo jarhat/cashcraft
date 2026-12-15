@@ -45,7 +45,7 @@ static EM_BOOL on_touchstart(int eventType, const EmscriptenTouchEvent *touchEve
     touch_moved = false;
 
     // Hold = mine
-    if (!button_mining) mining_start();
+    if (!button_mining && mining_tool() == TOOL_PICKAXE) mining_start();
 
     return EM_TRUE;
 }
@@ -104,7 +104,8 @@ EMSCRIPTEN_KEEPALIVE void touch_set_jump(int active) {
 
 EMSCRIPTEN_KEEPALIVE void touch_set_mine(int active) {
     button_mining = active != 0;
-    if (active) mining_start(); else if (!touch_active) mining_stop();
+    if (active) mining_start();
+    else if (!touch_active || mining_tool() != TOOL_PICKAXE) mining_stop();
 }
 
 EMSCRIPTEN_KEEPALIVE void touch_build(void) {

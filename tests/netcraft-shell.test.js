@@ -125,7 +125,8 @@ test('modal shortcuts run before GLFW and ignore repeats and browser shortcuts',
   assert.ok(press('b'));
   assert.ok(press('K'));
   assert.ok(press('Unidentified', { code: 'KeyI' }));
-  assert.deepEqual(shortcuts, ['B', 'K', 'I']);
+  assert.ok(press('q'));
+  assert.deepEqual(shortcuts, ['B', 'K', 'I', 'Q']);
   bag.open = true;
   assert.ok(press('b', { repeat: true }));
   assert.ok(press('b', { ctrlKey: true }));

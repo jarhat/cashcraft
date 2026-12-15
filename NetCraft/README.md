@@ -324,8 +324,14 @@ Press **I** again to close the inspector or **K** again to close the bestiary.
 Deploy the backend, Rust server and rebuilt
 WASM client together.
 
-Aim and use the mining
-button or left click to hit a nearby monster with the pickaxe. The segmented
+Press **Q** or tap the tool selector below **Bag** to cycle through the
+pickaxe, bow and Gatling blaster in multiplayer. Left-click or use the
+touch action button. The bow sends one arcade arrow per press (3 points,
+24 blocks); the Gatling blaster repeats while held (1 point, 12 blocks).
+Both are available without crafting or ammo. They hit nighttime monsters
+and eligible opponents in active PvP or opposing-team Capture the Flag
+rounds, never wildlife or bystanders. Blocks stop shots. Switch back to
+the pickaxe to mine or hit a nearby monster. The segmented
 bar beside its name shows remaining health (2–10 hits, shared across attackers).
 Depleting it restores animal form for the rest of the night. Health resets at dawn.
 Each player starts with 10 lives, shown

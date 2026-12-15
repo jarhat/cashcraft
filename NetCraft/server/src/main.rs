@@ -143,6 +143,7 @@ struct Player {
     lives: u8,
     last_attack_tick: Option<u64>,
     last_pickaxe: Option<Instant>,
+    ranged_ready: Option<Instant>,
     last_chat: Option<Instant>,
 }
 
@@ -557,14 +558,27 @@ fn habitat_matches(
     Ok(edit.unwrap_or_else(|| *terrain.chunk(p, q).get(&(x, y, z)).unwrap_or(&0)) == material)
 }
 
-fn hit_animal(
+#[derive(Clone, Copy)]
+enum Attack {
+    Pickaxe(u32),
+    Bow,
+    Gatling,
+}
+
+enum Hit {
+    Monster(usize),
+    Challenger(u32),
+}
+
+fn attack(
     server: &Server,
     player_id: u32,
-    animal_id: u32,
+    attack: Attack,
     seconds: u64,
     now: Instant,
 ) -> rusqlite::Result<()> {
-    if !is_night(seconds) {
+    let night = is_night(seconds);
+    if !night && matches!(attack, Attack::Pickaxe(_)) {
         return Ok(());
     }
     let terrain = &server.terrain;
@@ -572,25 +586,51 @@ fn hit_animal(
     let Some(player) = state.players.get_mut(&player_id) else {
         return Ok(());
     };
-    if player.last_pickaxe.is_some_and(|last| now.duration_since(last) < Duration::from_millis(250)) {
+    if player.ranged_ready.is_some_and(|ready| now < ready)
+        || player.last_pickaxe.is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(250)) {
         return Ok(());
     }
-    player.last_pickaxe = Some(now);
-    let [x, y, z, rx, ry] = player.position;
-    let Some(index) = state.animals.iter()
-        .position(|a| a.id == animal_id && a.wildlife.is_none() && a.health > 0) else {
-        return Ok(());
+    let (range, damage, cooldown) = match attack {
+        Attack::Pickaxe(_) => (4, 1, 0),
+        Attack::Bow => (24, 3, 800),
+        Attack::Gatling => (12, 1, 200),
     };
-    let animal = &state.animals[index];
-    let scale = f64::from(mob_stats(&state.mempool, &animal.txid, seconds).scale) / 100.0;
-    let (ax, ay, az) = (animal.x, animal.y, animal.z);
+    if cooldown == 0 {
+        player.last_pickaxe = Some(now);
+    } else {
+        player.ranged_ready = Some(now + Duration::from_millis(cooldown));
+    }
+    let [x, y, z, rx, ry] = player.position;
+    let mut targets = Vec::new();
+    if night {
+        for (i, a) in state.animals.iter().enumerate() {
+            if a.wildlife.is_some() || a.health == 0 ||
+                matches!(attack, Attack::Pickaxe(id) if a.id != id) ||
+                (a.x - x).abs().max((a.z - z).abs()) > f64::from(range) + 2.0 {
+                continue;
+            }
+            let scale = f64::from(mob_stats(&state.mempool, &a.txid, seconds).scale) / 100.0;
+            targets.push((Hit::Monster(i), a.x, a.y, a.z, 0.8 * scale, 2.1 * scale));
+        }
+    }
+    if !matches!(attack, Attack::Pickaxe(_)) && challenge::eligible(&state.players[&player_id]) {
+        for (&id, other) in &state.players {
+            if challenge::eligible(other) && state.challenges.can_attack(player_id, id) {
+                let [px, py, pz, ..] = other.position;
+                targets.push((Hit::Challenger(id), px, py - 1.5, pz, 0.5, 2.0));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Ok(());
+    }
     let (vx, vy, vz) = (
         (rx - std::f64::consts::FRAC_PI_2).cos() * ry.cos(),
         ry.sin(),
         (rx - std::f64::consts::FRAC_PI_2).sin() * ry.cos(),
     );
     let mut previous = None;
-    for step in 0..=128 {
+    for step in 0..=range * 32 {
         let distance = f64::from(step) / 32.0;
         let (px, py, pz) = (x + vx * distance, y + vy * distance, z + vz * distance);
         let block = (px.round() as i32, py.round() as i32, pz.round() as i32);
@@ -598,8 +638,8 @@ fn hit_animal(
             previous = Some(block);
             let (bx, by, bz) = block;
             let (p, q) = (chunked(bx), chunked(bz));
-            let edited: Option<i32> = state.db.query_row(
-                "SELECT w FROM block WHERE p=?1 AND q=?2 AND x=?3 AND y=?4 AND z=?5",
+            let edited: Option<i32> = state.db.prepare_cached(
+                "SELECT w FROM block WHERE p=?1 AND q=?2 AND x=?3 AND y=?4 AND z=?5")?.query_row(
                 params![p, q, bx, by, bz],
                 |row| row.get(0),
             ).optional()?;
@@ -608,9 +648,19 @@ fn hit_animal(
                 break;
             }
         }
-        if (px - ax).abs() <= 0.8 * scale && (pz - az).abs() <= 0.8 * scale && py >= ay && py <= ay + 2.1 * scale {
-            state.animals[index].health -= 1;
-            stream::send_animal(&state, &state.animals[index]);
+        if let Some((hit, ..)) = targets.iter().find(|&&(_, ax, ay, az, radius, height)| {
+            (px - ax).abs() <= radius && (pz - az).abs() <= radius && py >= ay && py <= ay + height
+        }) {
+            match *hit {
+                Hit::Monster(index) => {
+                    let animal = &mut state.animals[index];
+                    animal.health = animal.health.saturating_sub(damage);
+                    stream::send_animal(&state, &state.animals[index]);
+                }
+                Hit::Challenger(id) => {
+                    damage_player(&mut state, id, damage, b"ZD\nT,You were eliminated by a challenger.\n")?;
+                }
+            }
             send(&state.players[&player_id], b"ZH\n".to_vec());
             return Ok(());
         }
@@ -2019,7 +2069,8 @@ fn handle_command(server: &Server, id: u32, line: &str) -> rusqlite::Result<bool
                     let a = source.position;
                     let b = other.position;
                     let distance = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
-                    if distance <= 4.0 && source.last_pickaxe.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500)) {
+                    if distance <= 4.0 && source.ranged_ready.is_none_or(|ready| now >= ready)
+                        && source.last_pickaxe.is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500)) {
                         let terrain = &server.terrain;
                         let mut clear = true;
                         for step in 1..(distance * 8.0).ceil() as usize {
@@ -2043,9 +2094,17 @@ fn handle_command(server: &Server, id: u32, line: &str) -> rusqlite::Result<bool
                 }
             }
         }
+        "RA" if args.len() == 1 => {
+            let kind = match args[0] {
+                "bow" => Attack::Bow,
+                "gatling" => Attack::Gatling,
+                _ => return Ok(true),
+            };
+            attack(server, id, kind, world_time(), Instant::now())?;
+        }
         "ZA" if args.len() == 1 => {
             if let Ok(animal_id) = args[0].parse() {
-                hit_animal(server, id, animal_id, world_time(), Instant::now())?;
+                attack(server, id, Attack::Pickaxe(animal_id), world_time(), Instant::now())?;
             }
         }
         "V" if args == ["1"] => {}
@@ -2384,6 +2443,7 @@ fn serve_client(server: Arc<Server>, stream: TcpStream) -> io::Result<()> {
             lives: PLAYER_LIVES,
             last_attack_tick: None,
             last_pickaxe: None,
+            ranged_ready: None,
             last_chat: None,
         };
         let now = world_time();
@@ -2693,6 +2753,7 @@ mod tests {
                     lives: PLAYER_LIVES,
                     last_attack_tick: None,
                     last_pickaxe: None,
+                    ranged_ready: None,
                     last_chat: None,
                 },
             );
@@ -3869,6 +3930,68 @@ mod tests {
     }
 
     #[test]
+    fn ranged_attacks_respect_challenges_walls_and_shared_cooldowns() {
+        let (server, first, _second) = setup();
+        {
+            let mut state = server.state.lock().unwrap();
+            for (&id, p) in &mut state.players {
+                p.reward_address = Some(format!("wallet{id}"));
+                p.verified_wallet_address = p.reward_address.clone();
+                p.position = [0.0, 202.0, if id == 1 { 0.0 } else { -10.0 }, 0.0, 0.0];
+            }
+        }
+        let lives = || server.state.lock().unwrap().players[&2].lives;
+        let now = Instant::now();
+        let fire = |kind, ms| attack(&server, 1, kind, 300, now + Duration::from_millis(ms)).unwrap();
+        fire(Attack::Bow, 0);
+        assert_eq!(lives(), PLAYER_LIVES);
+        handle_command(&server, 1, "CG,invite,pvp,2").unwrap();
+        let invite = first.try_iter().find_map(|packet| {
+            String::from_utf8_lossy(&packet).trim().strip_prefix("CG,created,").map(str::to_owned)
+        }).unwrap();
+        handle_command(&server, 2, &format!("CG,join,{invite}")).unwrap();
+        handle_command(&server, 1, &format!("CG,start,{invite}")).unwrap();
+        server.state.lock().unwrap().db.execute("INSERT INTO block VALUES (0,-1,0,202,-6,6)", []).unwrap();
+        fire(Attack::Bow, 1000);
+        assert_eq!(lives(), PLAYER_LIVES);
+        server.state.lock().unwrap().db.execute("DELETE FROM block WHERE y=202 AND z=-6", []).unwrap();
+        fire(Attack::Bow, 2000);
+        fire(Attack::Gatling, 2200);
+        assert_eq!(lives(), PLAYER_LIVES - 3);
+        fire(Attack::Gatling, 2800);
+        fire(Attack::Gatling, 2900);
+        fire(Attack::Gatling, 3000);
+        assert_eq!(lives(), PLAYER_LIVES - 5);
+        server.state.lock().unwrap().players.get_mut(&2).unwrap().verified_wallet_address = None;
+        fire(Attack::Bow, 4000);
+        assert_eq!(lives(), PLAYER_LIVES - 5);
+    }
+
+    #[test]
+    fn ranged_monster_hits_stop_at_the_first_target_and_ignore_wildlife() {
+        let (server, _, _) = setup();
+        {
+            let mut state = server.state.lock().unwrap();
+            state.players.get_mut(&1).unwrap().position = [0.0, 202.0, 0.0, 0.0, 0.0];
+            for (id, z) in [(1, -20.0), (2, -16.0), (3, -6.0)] {
+                let txid = format!("{id:064x}");
+                state.mempool.insert(txid.clone(), None);
+                state.animals.push(Animal {
+                    id, txid, x: 0.0, y: 200.5, z, heading: 0, health: 3,
+                    wildlife: (id == 3).then_some((Species::Deer, 0, -6)),
+                });
+            }
+        }
+        let now = Instant::now();
+        let health = || server.state.lock().unwrap().animals.iter().map(|a| a.health).collect::<Vec<_>>();
+        attack(&server, 1, Attack::Gatling, 0, now).unwrap();
+        attack(&server, 1, Attack::Bow, 300, now + Duration::from_secs(1)).unwrap();
+        assert_eq!(health(), [3, 3, 3]);
+        attack(&server, 1, Attack::Bow, 0, now + Duration::from_secs(2)).unwrap();
+        assert_eq!(health(), [3, 0, 3]);
+    }
+
+    #[test]
     fn pickaxe_restores_a_zombie_until_the_next_night() {
         let (server, first, second) = setup();
         {
@@ -3887,22 +4010,22 @@ mod tests {
             }
         }
         let now = Instant::now();
-        hit_animal(&server, 1, 1, 0, now).unwrap();
+        attack(&server, 1, Attack::Pickaxe(1), 0, now).unwrap();
         assert_eq!(server.state.lock().unwrap().animals[0].health, ZOMBIE_HEALTH);
         {
             let state = server.state.lock().unwrap();
             state.db.execute("DELETE FROM block WHERE x=0 AND y=202 AND z=-1", []).unwrap();
         }
-        hit_animal(&server, 1, 1, 150, now + Duration::from_secs(1)).unwrap();
+        attack(&server, 1, Attack::Pickaxe(1), 150, now + Duration::from_secs(1)).unwrap();
         assert_eq!(server.state.lock().unwrap().animals[0].health, ZOMBIE_HEALTH);
         assert!(!first.try_iter().any(|m| m == b"ZH\n"));
-        hit_animal(&server, 1, 1, 0, now + Duration::from_secs(2)).unwrap();
+        attack(&server, 1, Attack::Pickaxe(1), 0, now + Duration::from_secs(2)).unwrap();
         assert_eq!(server.state.lock().unwrap().animals[0].health, 2);
-        hit_animal(&server, 1, 1, 0, now + Duration::from_millis(2100)).unwrap();
+        attack(&server, 1, Attack::Pickaxe(1), 0, now + Duration::from_millis(2100)).unwrap();
         assert_eq!(server.state.lock().unwrap().animals[0].health, 2);
-        hit_animal(&server, 1, 1, 0, now + Duration::from_secs(3)).unwrap();
+        attack(&server, 1, Attack::Pickaxe(1), 0, now + Duration::from_secs(3)).unwrap();
         assert_eq!(server.state.lock().unwrap().animals[0].health, 1);
-        hit_animal(&server, 1, 1, 0, now + Duration::from_secs(4)).unwrap();
+        attack(&server, 1, Attack::Pickaxe(1), 0, now + Duration::from_secs(4)).unwrap();
         assert_eq!(server.state.lock().unwrap().animals[0].health, 0);
         let messages = String::from_utf8(first.try_iter().flatten().collect()).unwrap();
         assert!(messages.contains(",aaaaaa...aaaaaa,0,0,2\n"));

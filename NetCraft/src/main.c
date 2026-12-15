@@ -2496,6 +2496,7 @@ static void end_hud_sprites(Attrib *attrib) {
 }
 
 static void render_pickaxe(Attrib *attrib) {
+    if (mining_tool() != TOOL_PICKAXE) return;
     int mina = g->admin_tools ? 2 : mining_has_pickaxe() ? 1 : 0;
     if (!pickaxe_buffers[mina]) {
         float vertices[PICKAXE_MAX_VERTICES * PICKAXE_VERTEX_COMPONENTS];
@@ -3366,7 +3367,11 @@ static bool open_bag(bool station_only) {
 
 EMSCRIPTEN_KEEPALIVE void netcraft_shortcut(int key) {
     if (g->typing) return;
-    if (key == 'B') {
+    if (key == 'Q' && online_ready && g->mode == MODE_ONLINE) {
+        ActionTool next = mining_tool() == TOOL_GATLING ? TOOL_PICKAXE : mining_tool() + 1;
+        mining_set_tool(next);
+        EM_ASM(Module.showActionTool($0);, next);
+    } else if (key == 'B') {
         if (!open_bag(false)) add_message("Bag is available when connected to the server.");
     } else if (key == 'I' || key == 'K') {
         if (key == 'I' && !EM_ASM_INT(return Module.inspectMob();)) {
@@ -3404,6 +3409,16 @@ EMSCRIPTEN_KEEPALIVE void netcraft_survival(const char *command) {
     }
 }
 #endif
+
+void on_ranged_action(ActionTool tool) {
+#ifdef __EMSCRIPTEN__
+    if (!online_ready || g->mode != MODE_ONLINE || g->typing || g->observe1) return;
+    State *s = &g->players->state;
+    client_position(s->x, s->y, s->z, s->rx, s->ry, g->flying);
+    client_send(tool == TOOL_BOW ? "RA,bow\n" : "RA,gatling\n");
+    EM_ASM(Module.flashActionTool(););
+#endif
+}
 
 bool on_pickaxe_attack(void) {
     if (g->mode != MODE_ONLINE) return false;
@@ -3684,7 +3699,7 @@ void on_key(GLFWwindow *window, int key, int scancode, int action, int mods) {
             start_typing();
         }
     }
-    if (key == CRAFT_KEY_MINE) {
+    if (key == CRAFT_KEY_MINE && !g->typing) {
         mining_start();
     }
     if (key == CRAFT_KEY_BUILD) {
@@ -3740,6 +3755,7 @@ bool is_typing() {
 }
 
 void start_typing() {
+    mining_stop();
     g->typing = true;
     g->typing_buffer[0] = '\0';
 }
@@ -4950,6 +4966,8 @@ void client_connection_failed(void) {
     online_ready = false;
     survival_synced = false;
     EM_ASM(Module.survivalPacket('reset'););
+    mining_set_tool(TOOL_PICKAXE);
+    EM_ASM(Module.showActionTool(0););
     g->flying = false;
     set_admin_tools(false);
     for (int i = 0; i < g->chunk_count; ++i) {

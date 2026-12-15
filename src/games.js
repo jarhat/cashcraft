@@ -272,8 +272,8 @@ export function setupGames($, { translate, getRewardAddress = () => null, isWall
     const target = event.target;
     if (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]')) return;
     if (target !== document.body && !dialog.contains(target) && !toolbar.contains(target)) return;
-    const key = /^Key[BIK]$/.test(event.code) ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
-    if (!['b', 'i', 'k'].includes(key)) return;
+    const key = /^Key[BIKQ]$/.test(event.code) ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
+    if (!['b', 'i', 'k', 'q'].includes(key)) return;
     event.preventDefault();
     frame.focus({ preventScroll: true });
     frame.contentWindow?.postMessage({ type: 'netcraft-shortcut', key }, '*');

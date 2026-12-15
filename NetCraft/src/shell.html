@@ -18,12 +18,20 @@
       #loading-screen[hidden] { display: none !important; }
       #loading-progress { width: min(240px, 70vw); height: 6px; accent-color: #8ce2a8; }
       #loading-progress[hidden] { display: none; }
-      #survival-open, #survival button, #survival select {
+      #survival-open, #action-tool, #survival button, #survival select {
         min-height: 40px; padding: 6px 10px; border: 1px solid #568471; border-radius: 7px;
         color: #f0fff6; background: #1b3b36; font: inherit; cursor: pointer; touch-action: manipulation;
       }
       #survival-open { position: fixed; top: 76px; right: max(8px, env(safe-area-inset-right));
         z-index: 21; font-size: 14px; }
+      #action-tool { position: fixed; top: 121px; right: max(8px, env(safe-area-inset-right));
+        z-index: 21; font-size: 13px; }
+      #action-sprite { position: fixed; pointer-events: none; right: 12%; bottom: 0; width: min(32vw, 38vh);
+        z-index: 3; filter: drop-shadow(4px 5px 0 #10231f99); }
+      #action-sprite[hidden], #action-sprite[data-tool="1"] .gatling,
+      #action-sprite[data-tool="2"] .bow { display: none; }
+      #action-streak { position: fixed; pointer-events: none; top: 50%; left: 50%; z-index: 4;
+        width: 4px; height: 25px; background: #ffe793; opacity: 0; }
       #survival { color: #eaf8ef; background: #10231ff7; border: 1px solid #548871; border-radius: 12px;
         width: min(680px, 88vw); max-height: 80vh; padding: 0 14px 14px; font: 14px/1.4 system-ui, sans-serif; }
       #survival::backdrop { background: #04110c99; }
@@ -1368,6 +1376,24 @@
       </svg>
     </div>
     <button id="survival-open" type="button" hidden>Bag · B</button>
+    <button id="action-tool" type="button" hidden title="Cycle action tool (Q)">Pickaxe · Q</button>
+    <svg id="action-sprite" hidden viewBox="0 0 64 64" aria-hidden="true" shape-rendering="crispEdges">
+      <g class="bow" fill="none" stroke-linejoin="bevel">
+        <path stroke="#eee9ca" d="M10 5L53 52L46 62"/>
+        <path stroke="#562f23" stroke-width="6" d="M10 5L8 18L13 30L32 48L46 62"/>
+        <path stroke="#ebb253" stroke-width="3" d="M10 5L8 18L13 30L32 48L46 62"/>
+        <path stroke="#a0fff6" stroke-width="2" d="M53 52L7 15"/>
+        <path fill="#5dd8ca" d="M2 10L14 13L8 21Z"/>
+        <path stroke="#267469" stroke-width="6" d="M17 34L26 42"/>
+      </g>
+      <g class="gatling" transform="rotate(-39 32 32)">
+        <path fill="#152638" d="M18 5H46V39H51V64H13V39H18Z"/>
+        <path fill="#58dec9" d="M21 7H25V36H21ZM30 7H34V36H30ZM39 7H43V36H39Z"/>
+        <path fill="#536487" d="M16 12H48V18H16ZM16 27H48V33H16ZM15 39H49V60H15Z"/>
+        <path fill="#f4b956" d="M15 39H49V44H15ZM23 49H41V55H23Z"/>
+      </g>
+    </svg>
+    <div id="action-streak" aria-hidden="true"></div>
     <dialog id="survival" aria-label="Survival inventory">
       <header>
         <strong>Survival</strong>
@@ -1507,6 +1533,32 @@
       (function() {
         const dialog = document.getElementById('survival');
         const openButton = document.getElementById('survival-open');
+        const toolButton = document.getElementById('action-tool');
+        const sprite = document.getElementById('action-sprite');
+        const mine = document.getElementById('mobile-mine');
+        toolButton.addEventListener('click', () => Module.gameShortcut('q'));
+        Module.showActionTool = function(tool) {
+          const name = ['Pickaxe', 'Bow', 'Gatling'][tool];
+          toolButton.textContent = `${name} · Q`;
+          sprite.toggleAttribute('hidden', !tool);
+          sprite.setAttribute('data-tool', tool);
+          mine.title = ['Hold to mine', 'Shoot one arrow', 'Hold for rapid fire'][tool];
+          mine.setAttribute('aria-label', mine.title);
+          mine.querySelector('img').hidden = !!tool;
+          let label = mine.querySelector('span');
+          if (!label) label = add(mine, 'span');
+          label.textContent = tool ? name : '';
+        };
+        Module.flashActionTool = function() {
+          const rapid = sprite.getAttribute('data-tool') === '2';
+          sprite.animate([{ transform: 'translate(5%, 6%)' }, { transform: 'none' }], 140);
+          const streak = document.getElementById('action-streak');
+          streak.style.background = rapid ? '#69ffed' : '#ffe793';
+          streak.animate([
+            { transform: 'translate(20vw, 29vh) rotate(-35deg)', opacity: 1 },
+            { transform: 'translate(-50%, -50%) rotate(-35deg) scale(.25)', opacity: 0 }
+          ], rapid ? 110 : 200);
+        };
         const body = document.getElementById('sv-body');
         const status = document.getElementById('sv-status');
         const names = new Map([[0, 'Empty'], [240, 'Stone pick'], [241, 'Stone axe']]);
@@ -1685,6 +1737,7 @@
           switch (type) {
             case 'reset':
               openButton.hidden = true;
+              toolButton.hidden = true;
               if (dialog.open) dialog.close();
               body.replaceChildren();
               station = 0;
@@ -1707,6 +1760,7 @@
             case 'items':
               carried = stacks(a); pack = stacks(b); tools = [+c, +d]; equipped = +e;
               openButton.hidden = false;
+              toolButton.hidden = false;
               render();
               return;
             case 'error': status.textContent = a;
@@ -1724,7 +1778,7 @@
         const inspector = document.getElementById('mob-inspector');
         const book = document.getElementById('mob-book');
         Module.gameShortcut = function(key) {
-          if (!Module.gameReady || !['b', 'i', 'k'].includes(key) || Module._is_typing()) return false;
+          if (!Module.gameReady || !['b', 'i', 'k', 'q'].includes(key) || Module._is_typing()) return false;
           if (bag.open || inspector.open) {
             if (bag.open && key === 'b') bag.close();
             else if (inspector.open && key === (book.hidden ? 'k' : 'i')) inspector.close();
@@ -1746,7 +1800,7 @@
             return;
           }
           if (e.target?.isContentEditable || e.target?.matches?.('input, textarea')) return;
-          const key = /^Key[BIK]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
+          const key = /^Key[BIKQ]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
           if (!e.repeat && Module.gameShortcut(key)) {
             if (!dialog) e.stopImmediatePropagation();
             e.preventDefault();
