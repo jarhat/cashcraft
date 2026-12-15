@@ -49,6 +49,34 @@ class RewardTests(unittest.TestCase):
             rpc.return_value = ["invalid"]
             self.assertEqual(client.get(path, headers=headers).status_code, 503)
 
+    def test_mob_snapshot_matches_batch_by_id_and_retries_missing_details(self):
+        keys = ["a" * 64, "b" * 64, "c" * 64]
+        entries = {key: {"size": 240 + i} for i, key in enumerate(keys)}
+        token = {"tokenData": {"category": "e" * 64, "amount": "1"}}
+        nft = {"tokenData": {"category": "e" * 64, "nft": {"capability": "none"}}}
+
+        def result(index, outputs):
+            key = keys[index]
+            return {"id": key, "result": {"txid": key, "vout": outputs}}
+
+        client = TestClient(backend.app)
+        headers = {"Authorization": "Bearer test-secret"}
+        path = "/api/internal/netcraft-mempool?details=true"
+        with patch.object(backend, "NETCRAFT_REWARD_WAKE_SECRET", "test-secret"), \
+             patch.object(backend, "_mob_kinds", {}), \
+             patch.object(backend, "bch_rpc", return_value=entries) as rpc, \
+             patch.object(backend.httpx, "post") as post:
+            post.return_value.json.return_value = [result(2, [token, nft]), result(0, [{}])]
+            response = client.get(path, headers=headers)
+            rpc.assert_called_once_with("getrawmempool", [True])
+            self.assertEqual(response.text, f"{keys[0]},240,bch\n{keys[1]},241,unknown\n{keys[2]},242,nft\n")
+            post.return_value.json.return_value = [result(1, [{}, token])]
+            self.assertIn(f"{keys[1]},241,token\n", client.get(path, headers=headers).text)
+            self.assertEqual([req["params"] for req in post.call_args.kwargs["json"]], [[keys[1], True]])
+            entries.clear()
+            self.assertEqual(client.get(path, headers=headers).text, "")
+            self.assertFalse(backend._mob_kinds)
+
     def test_netcraft_tip_returns_only_synced_chain_tip_to_authenticated_server(self):
         client = TestClient(backend.app)
         path = "/api/internal/netcraft-tip"

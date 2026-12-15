@@ -3,10 +3,12 @@ import re
 import random
 import socket
 import threading
+from heapq import heappop, heappush
 from queue import Empty, Queue
 from time import monotonic
 from world import World
-from math import atan2, floor
+from math import atan2, dist, floor, hypot
+from worksites import FLOOR, SITES, worksite
 
 CHUNK_SIZE = 32
 
@@ -117,7 +119,7 @@ class Player(object):
         return repr(self)
 
 class CraftBot(object):
-    patrol = True
+    guard = False
 
     def __init__(self, host='localhost', port=4080, nick=None):
         self.lock = threading.RLock()
@@ -134,6 +136,11 @@ class CraftBot(object):
             'CH': self.handle_chat,
             'K' : self.handle_key,
             'B' : self.handle_block,
+            'I' : self.handle_collection,
+            'J' : self.handle_placement,
+            'ZN': self.handle_night,
+            'M' : self.handle_mob,
+            'MD': self.handle_mob_removed,
             'C' : self.handle_chunk,
             'U' : self.handle_you,
             'P' : self.handle_position,
@@ -147,9 +154,17 @@ class CraftBot(object):
         self.id = None
         self.handler_queue = Queue()
         self.loaded_chunks = set()
+        self.loading_chunks = set()
         self.spawn = None
         self.spawn_revision = 0
         self.walk_random = random.Random(self.nick)
+        self.night = False
+        self.zombies = {}
+        self.sites = None
+        self.digging = None
+        self.collecting = None
+        self.placing = None
+        self.carrying = None
 
 
     def send(self, command):
@@ -175,6 +190,7 @@ class CraftBot(object):
         with self.chunk_received:
             if (p,q) not in self.world.cache or (p,q) not in self.loaded_chunks:
                 self.loaded_chunks.discard((p,q))
+                self.loading_chunks.add((p,q))
                 self.request_chunk(p,q)
                 if not self.chunk_received.wait_for(
                     lambda: (p,q) in self.loaded_chunks or self.closed, timeout=30
@@ -214,11 +230,55 @@ class CraftBot(object):
             handler = self.handlers.get(cmd)
             if handler is None:
                 return
-            callback, args = handler(*args)
-            self.handler_queue.put((callback,args))
+            event = handler(*args)
+            if event is not None:
+                self.handler_queue.put(event)
 
     def handle_talk(self, *args):
+        if args[1:] == ('Invalid block edit.',):
+            self.collecting = None
         return self.on_talk, (','.join(args[1:]),)
+
+    def handle_collection(self, _, item):
+        with self.lock:
+            if self.collecting:
+                source, target, expected = self.collecting
+                self.collecting = None
+                self.cache_edit(source, 0)
+                if int(item) == expected:
+                    self.carrying = (target, expected)
+
+    def handle_placement(self, _, x, y, z, item, accepted):
+        point = (int(x), int(y), int(z))
+        with self.lock:
+            if accepted == '1':
+                self.cache_edit(point, int(item))
+            if self.placing == (point, int(item)):
+                self.placing = None
+                if accepted == '1':
+                    self.carrying = None
+
+    def cache_edit(self, point, block):
+        chunk = self.world.cache.get((chunked(point[0]), chunked(point[2])))
+        if chunk is not None:
+            chunk[point] = block
+
+    def handle_night(self, _, night):
+        with self.lock:
+            self.night = night == '1'
+            if not self.night:
+                self.zombies.clear()
+
+    def handle_mob(self, _, key, x, y, z, heading, name, pacified, species='0', health='3'):
+        with self.lock:
+            if self.night and species == '0' and pacified == '0' and int(health) > 0:
+                self.zombies[key] = (float(x), float(y) + 1.05, float(z))
+            else:
+                self.zombies.pop(key, None)
+
+    def handle_mob_removed(self, _, key):
+        with self.lock:
+            self.zombies.pop(key, None)
 
     def handle_chat(self, *args):
         sender = self.players.get(int(args[1]))
@@ -254,6 +314,7 @@ class CraftBot(object):
             self.players[id] = player
             self.spawn_revision += 1
             self.spawn = None
+            self.sites = self.digging = self.collecting = self.placing = self.carrying = None
         return self.finish_spawn, (id, position, self.spawn_revision)
 
     def finish_spawn(self, id, position, revision):
@@ -272,9 +333,125 @@ class CraftBot(object):
             self.spawn = (x, y, z)
         self.on_you(id, self.player.position)
 
+    def walk_step(self, goal, radius=0, require_sight=False):
+        """Take the first supported step on a bounded route around plaza obstacles."""
+        spawn = self.spawn
+        start = tuple(map(round, self.player.position[:3]))
+        queue = [(0, start, None)]
+        seen = {start}
+        while queue and len(seen) < 512:
+            _, (x, y, z), first = heappop(queue)
+            if dist((x, y, z), goal) <= radius and (
+                    not require_sight or self.visible((x, y, z), goal)):
+                if first:
+                    with self.lock:
+                        if self.spawn is spawn and not self.closed:
+                            self.move_player(*first, atan2(first[0] - start[0], start[2] - first[2]), 0)
+                return True
+            for nx, nz in ((x+1, z), (x-1, z), (x, z+1), (x, z-1)):
+                if (nx, y, nz) in seen:
+                    continue
+                chunk = self.synced_chunk(chunked(nx), chunked(nz))
+                solid = self.world.dll.is_obstacle
+                for ny in (y, y + 1, y - 1):
+                    pos = (nx, ny, nz)
+                    if not solid(chunk.get((nx, ny - 2, nz), 0)):
+                        continue
+                    if any(solid(block) or block in (12, 13) for block in
+                           (chunk.get((nx, h, nz), 0) for h in (ny - 1, ny))):
+                        continue
+                    if pos not in seen:
+                        seen.add(pos)
+                        heappush(queue, (dist(pos, goal), pos, first or pos))
+                    break
+        return False
+
+    def face(self, point):
+        dx, dy, dz = (a - b for a, b in zip(point, self.player.position))
+        self.move_player(rx=atan2(dx, -dz), ry=atan2(dy, hypot(dx, dz)))
+
+    def visible(self, here, target):
+        # Only consult loaded cells; the server decides hits across unseen chunks.
+        for step in range(1, 17):
+            x, y, z = (round(a + (b - a) * step / 16) for a, b in zip(here, target))
+            chunk = self.world.cache.get((chunked(x), chunked(z)))
+            if chunk and chunk.get((x, y, z), 0) > 0:
+                return False
+        return True
+
+    def combat_step(self):
+        with self.lock:
+            if not self.night or not self.zombies or self.spawn is None:
+                return False
+            here = self.player.position[:3]
+            key, target = min(self.zombies.items(), key=lambda mob: dist(here, mob[1]))
+            if dist(here, target) <= 4 and self.visible(here, target):
+                self.face(target)
+                self.send(f'ZA,{key}')
+                return True
+            if not self.guard or dist(self.spawn, target) > 16:
+                return False
+        return self.walk_step(target, 3.5, require_sight=True)
+
+    def work_step(self):
+        spawn = self.spawn
+        if spawn is None or spawn[1] != FLOOR + 2 or max(abs(spawn[0]), abs(spawn[2])) > 4:
+            return False
+        with self.lock:
+            if self.collecting or self.placing:
+                return True
+            if self.sites is None:
+                offset = self.id % len(SITES)
+                self.sites = [worksite(*site) for site in SITES[offset:] + SITES[:offset]]
+            sites = self.sites
+        for station, markers, jobs in sites:
+            if not all(self.get_block(*p) == w for p, w in markers.items()):
+                continue
+            job = next(((src, dst, w) for src, dst, w in jobs
+                        if not self.get_block(*dst) and
+                        (self.carrying == (dst, w) or
+                         (not self.carrying and self.get_block(*src) == w))), None)
+            if job is None:
+                continue
+            if self.player.position[:3] != station:
+                if self.walk_step(station):
+                    return True
+                continue
+            source, target, block = job
+            with self.lock:
+                if self.spawn is not spawn or self.closed:
+                    return True
+                if self.carrying:
+                    self.face(target)
+                    self.placing = (target, block)
+                    self.send('B,%d,%d,%d,%d' % (*target, block))
+                elif not self.digging or self.digging[0] != source:
+                    self.face(source)
+                    self.send('MB,%d,%d,%d' % source)
+                    self.digging = (source, monotonic() + self.world.dll.is_hardness(block))
+                elif monotonic() >= self.digging[1]:
+                    self.collecting = job
+                    self.digging = None
+                    self.remove_block(*source)
+            return True
+        self.digging = None
+        if self.carrying and self.get_block(*self.carrying[0]):
+            self.carrying = None
+        if dist(self.player.position[:3], spawn) > 4:
+            return self.walk_step(spawn, 4)
+        return False
+
     def patrol_step(self):
         spawn = self.spawn
         if spawn is None:
+            return
+        if self.combat_step():
+            return
+        if self.guard:
+            if self.player.position[:3] != spawn:
+                self.walk_step(spawn)
+            return
+        if self.work_step():
             return
         x, y, z = map(round, self.player.position[:3])
         if max(abs(x - spawn[0]), abs(z - spawn[2])) > 4:
@@ -298,15 +475,18 @@ class CraftBot(object):
                     return
 
     def handle_block(self, *args):
-        p,q,x,y,z,type = map(int, args[1:])
+        p,q,x,y,z,block = map(int, args[1:])
         with self.lock:
             if (p,q) not in self.world.cache:
                 self.loaded_chunks.discard((p,q))
-            self.world.get_chunk(p,q)[x,y,z] = type
-        return self.on_block, (x,y,z,type)
+            self.world.get_chunk(p,q)[x,y,z] = block
+        if type(self).on_block is not CraftBot.on_block:
+            return self.on_block, (x,y,z,block)
 
     def handle_sign(self, *args):
         p,q,x,y,z,face = map(int, args[1:7])
+        if (p, q) in self.loading_chunks:
+            return  # Loading a route must not replay old sign commands.
         text = ','.join(args[7:])
         return self.on_sign, (x,y,z,face,text)
 
@@ -317,6 +497,7 @@ class CraftBot(object):
     def handle_chunk(self, *args):
         p,q = map(int, args[1:])
         with self.chunk_received:
+            self.loading_chunks.discard((p,q))
             self.loaded_chunks.add((p,q))
             self.chunk_received.notify_all()
         return self.on_chunk, (p,q)
@@ -358,10 +539,10 @@ class CraftBot(object):
         next_step = monotonic() + 1
         while not self.closed:
             try:
-                if self.patrol and monotonic() >= next_step:
-                    next_step = monotonic() + 1
+                if monotonic() >= next_step:
+                    next_step = monotonic() + 0.35
                     self.patrol_step()
-                timeout = max(0, next_step - monotonic()) if self.patrol else None
+                timeout = max(0, next_step - monotonic())
                 event = self.handler_queue.get(timeout=timeout)
                 if event is None:
                     return

@@ -1178,11 +1178,86 @@ def netcraft_admin_proof(proof: NetcraftAdminProof, request: Request) -> Respons
     return Response(status_code=204 if configured in (claimed, address) else 202)
 
 
+_mob_kinds: dict[str, str] = {}
+_mob_lock = threading.Lock()
+
+
+def _mob_outputs(txid: str, tx: dict) -> str:
+    if (not isinstance(tx, dict) or tx.get("txid") != txid
+            or not isinstance(tx.get("vout"), list) or not tx["vout"]):
+        raise ValueError("Invalid transaction")
+    kind = "bch"
+    for output in tx["vout"]:
+        if not isinstance(output, dict):
+            raise ValueError("Invalid output")
+        if "tokenData" not in output:
+            continue
+        token = output["tokenData"]
+        if not isinstance(token, dict) or not TXID_RE.fullmatch(str(token.get("category"))):
+            raise ValueError("Invalid CashToken")
+        if "nft" in token:
+            if not isinstance(token["nft"], dict):
+                raise ValueError("Invalid NFT")
+            return "nft"
+        kind = "token"
+    return kind
+
+
+def _mob_snapshot(entries: dict) -> str:
+    if not isinstance(entries, dict) or not all(
+        isinstance(key, str) and TXID_RE.fullmatch(key) and isinstance(entry, dict)
+        and type(entry.get("size")) is int and 0 < entry["size"] <= 1_000_000
+        for key, entry in entries.items()
+    ):
+        raise RuntimeError("Invalid BCHN mempool response")
+    sizes = {key.lower(): entry["size"] for key, entry in entries.items()}
+    with _mob_lock:
+        for key in _mob_kinds.keys() - sizes.keys():
+            del _mob_kinds[key]
+        # Decode only new transactions, in one bounded batch per poll.
+        batch = set()
+        budget = 512_000
+        for key, size in sizes.items():
+            if key not in _mob_kinds:
+                if batch and size > budget:
+                    break
+                batch.add(key)
+                budget -= size
+                if len(batch) == 128 or budget <= 0:
+                    break
+        if batch:
+            try:
+                response = httpx.post(
+                    BCH_RPC_URL, auth=(BCH_RPC_USER, BCH_RPC_PASSWORD), timeout=4.0,
+                    json=[{"jsonrpc": "1.0", "id": key, "method": "getrawtransaction",
+                           "params": [key, True]} for key in batch],
+                )
+                replies = response.json()
+                if not isinstance(replies, list):
+                    raise ValueError("Invalid BCHN batch")
+                for reply in replies:
+                    if not isinstance(reply, dict) or not isinstance(reply.get("id"), str):
+                        continue
+                    key = reply["id"]
+                    if key in batch and not reply.get("error"):
+                        try:
+                            _mob_kinds[key] = _mob_outputs(key, reply.get("result"))
+                        except ValueError:
+                            logger.warning("Invalid BCHN mob transaction")
+                if not batch.issubset(_mob_kinds):
+                    logger.warning("Some NetCraft mob details unavailable; retrying next poll")
+            except (httpx.HTTPError, ValueError):
+                logger.warning("NetCraft mob details unavailable; retaining transaction sizes")
+        return "".join(f"{key},{size},{_mob_kinds.get(key, 'unknown')}\n" for key, size in sizes.items())
+
+
 @app.get("/api/internal/netcraft-mempool")
-def netcraft_mempool(request: Request) -> Response:
+def netcraft_mempool(request: Request, details: bool = False) -> Response:
     require_netcraft_auth(request)
     try:
-        txids = bch_rpc("getrawmempool", [False])
+        txids = bch_rpc("getrawmempool", [details])
+        if details:
+            return Response(_mob_snapshot(txids), media_type="text/plain", headers={"Cache-Control": "no-store"})
         if not isinstance(txids, list) or not all(
             isinstance(txid, str) and TXID_RE.fullmatch(txid) for txid in txids
         ):

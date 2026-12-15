@@ -1,5 +1,5 @@
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::env;
 use std::ffi::c_void;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -134,7 +134,7 @@ struct State {
     players: HashMap<u32, Player>,
     next_id: u32,
     animals: Vec<Animal>,
-    mempool: BTreeSet<String>,
+    mempool: ChainFeed,
     next_animal_id: u32,
     animal_tick: u64,
     animal_cursor: usize,
@@ -165,7 +165,21 @@ enum Species {
     Fox,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TxDetails {
+    bytes: u32,
+    kind: &'static str,
+}
+
+type ChainFeed = BTreeMap<String, Option<TxDetails>>;
+
 impl Animal {
+    fn append_details(&self, feed: &ChainFeed, output: &mut String) {
+        if let Some(Some(tx)) = feed.get(&self.txid) {
+            output.push_str(&format!("MT,{},{},{}\n", self.id, tx.bytes, tx.kind));
+        }
+    }
+
     fn message(&self) -> String {
         if let Some((species, _, _)) = self.wildlife {
             return format!("M,{},{:.2},{:.2},{:.2},{},-,0,{}\n",
@@ -236,7 +250,7 @@ fn start_reward_wake() -> Result<Option<SyncSender<(i64, Player)>>, String> {
     Ok(Some(sender))
 }
 
-fn read_mempool_response(response: impl Read) -> io::Result<BTreeSet<String>> {
+fn read_mempool_response(response: impl Read) -> io::Result<ChainFeed> {
     let invalid = || io::Error::other("invalid NetCraft mempool response");
     let mut response = BufReader::new(response.take(64 * 1024 * 1024 + 1));
     let mut line = String::new();
@@ -261,23 +275,35 @@ fn read_mempool_response(response: impl Read) -> io::Result<BTreeSet<String>> {
             }
         }
     }
-    let remaining = length
-        .filter(|n| *n <= 64 * 1024 * 1024 && n % 65 == 0)
-        .ok_or_else(invalid)?
-        / 65;
-    let mut txids = BTreeSet::new();
-    let mut record = [0; 65];
-    for _ in 0..remaining {
-        response.read_exact(&mut record)?;
-        if record[64] != b'\n' || !record[..64].iter().all(u8::is_ascii_hexdigit) {
+    let length = length.filter(|n| *n <= 64 * 1024 * 1024).ok_or_else(invalid)?;
+    let mut body = response.take(length as u64);
+    let mut txids = ChainFeed::new();
+    while body.limit() > 0 {
+        line.clear();
+        body.by_ref().take(96).read_line(&mut line)?;
+        let mut fields = line.strip_suffix('\n').ok_or_else(invalid)?.split(',');
+        let hash = fields.next().ok_or_else(invalid)?;
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid());
         }
-        txids.insert(String::from_utf8_lossy(&record[..64]).to_ascii_lowercase());
+        let details = match (fields.next(), fields.next()) {
+            (None, None) => None,
+            (Some(size), Some(kind)) => {
+                let bytes = size.parse::<u32>().ok().filter(|n| (1..=1_000_000).contains(n)).ok_or_else(invalid)?;
+                let kind = ["unknown", "bch", "token", "nft"].into_iter()
+                    .find(|k| *k == kind).ok_or_else(invalid)?;
+                Some(TxDetails { bytes, kind })
+            }
+            _ => return Err(invalid()),
+        };
+        if fields.next().is_some() || txids.insert(hash.to_ascii_lowercase(), details).is_some() {
+            return Err(invalid());
+        }
     }
     Ok(txids)
 }
 
-fn poll_chain_feed(target: &str, secret: &str, feed: &str) -> io::Result<BTreeSet<String>> {
+fn poll_chain_feed(target: &str, secret: &str, feed: &str) -> io::Result<ChainFeed> {
     let address = target
         .to_socket_addrs()?
         .next()
@@ -653,7 +679,7 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
         let nearby = positions
             .iter()
             .any(|p| (p[0] - a.x).powi(2) + (p[2] - a.z).powi(2) < 64.0 * 64.0);
-        let keep = nearby && (a.wildlife.is_some() || mempool.contains(&a.txid));
+        let keep = nearby && (a.wildlife.is_some() || mempool.contains_key(&a.txid));
         if !keep {
             removed.push_str(&format!("MD,{}\n", a.id));
         }
@@ -795,7 +821,7 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
     if !positions.is_empty() && active.len() < state.mempool.len() {
         let missing: Vec<_> = state
             .mempool
-            .iter()
+            .keys()
             .filter(|txid| !active.contains(txid.as_str()))
             .take(ANIMAL_SPAWNS_PER_TICK)
             .cloned()
@@ -826,6 +852,7 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
                     wildlife: None,
                 };
                 updates.push_str(&animal.message());
+                animal.append_details(&state.mempool, &mut updates);
                 state.animals.push(animal);
             }
         }
@@ -2090,6 +2117,7 @@ fn serve_client(server: Arc<Server>, stream: TcpStream) -> io::Result<()> {
         }
         for animal in &state.animals {
             snapshot.push_str(&animal.message());
+            animal.append_details(&state.mempool, &mut snapshot);
         }
         if !snapshot.is_empty() {
             send(&player, snapshot.into_bytes());
@@ -2209,7 +2237,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             players: HashMap::new(),
             next_id: 1,
             animals: Vec::new(),
-            mempool: BTreeSet::new(),
+            mempool: ChainFeed::new(),
             next_animal_id: 1,
             animal_tick: 0,
             animal_cursor: 0,
@@ -2234,10 +2262,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let (target, secret) = (target.clone(), secret.clone());
                 thread::spawn(move || loop {
                     match poll_chain_feed(&target, &secret, "tip") {
-                        Ok(hashes) if hashes.len() == 1 => {
+                        Ok(hashes) if hashes.len() == 1 && hashes.values().all(Option::is_none) => {
                             let mut state = server.state.lock().unwrap();
                             let State { challenges, players, .. } = &mut *state;
-                            challenges.set_tip(hashes.into_iter().next().unwrap());
+                            challenges.set_tip(hashes.into_keys().next().unwrap());
                             challenges.tick(players);
                         }
                         Ok(_) => eprintln!("NetCraft tip poll returned an invalid snapshot"),
@@ -2248,8 +2276,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let server = server.clone();
             thread::spawn(move || loop {
-                match poll_chain_feed(&target, &secret, "mempool") {
-                    Ok(txids) => server.state.lock().unwrap().mempool = txids,
+                match poll_chain_feed(&target, &secret, "mempool?details=true") {
+                    Ok(feed) => {
+                        let mut state = server.state.lock().unwrap();
+                        let mut updates = String::new();
+                        for animal in &state.animals {
+                            if state.mempool.get(&animal.txid) != feed.get(&animal.txid) {
+                                animal.append_details(&feed, &mut updates);
+                            }
+                        }
+                        state.mempool = feed;
+                        if !updates.is_empty() {
+                            broadcast(&state, None, &updates);
+                        }
+                    }
                     Err(error) => eprintln!("NetCraft mempool poll failed: {error}"),
                 }
                 thread::sleep(MEMPOOL_POLL);
@@ -2312,7 +2352,7 @@ mod tests {
                 players: HashMap::new(),
                 next_id: 3,
                 animals: Vec::new(),
-                mempool: BTreeSet::new(),
+                mempool: ChainFeed::new(),
                 next_animal_id: 1,
                 animal_tick: 0,
                 animal_cursor: 0,
@@ -2669,6 +2709,14 @@ mod tests {
         assert_eq!(west.get(&(48, top, 0)), Some(&12));
         let bank = terrain.chunk(3, 0);
         assert!((top + 1..=200).any(|y| bank.get(&(104, y, 0)).is_some()));
+
+        // Opposite shores at equal radius should not form a perfect circle.
+        let south = terrain.chunk(2, 1);
+        let north_shore = terrain.chunk(2, -2);
+        assert!((35..=40).any(|r| {
+            (south.get(&(80, top, r)) == Some(&12)) !=
+                (north_shore.get(&(80, top, -r)) == Some(&12))
+        }));
 
         let north = terrain.chunk(-2, 3);
         assert!((32..=180).filter(|&y| north.get(&(-42, y, 119)) == Some(&12)).count() >= 8);
@@ -3351,7 +3399,7 @@ mod tests {
                     .unwrap();
             }
             let txid = "012345".to_owned() + &"0".repeat(52) + "abcdef";
-            state.mempool.insert(txid.clone());
+            state.mempool.insert(txid.clone(), None);
             state.animals.push(Animal {
                 id: 7,
                 txid,
@@ -3405,7 +3453,7 @@ mod tests {
         let (server, first, second) = setup();
         {
             let mut state = server.state.lock().unwrap();
-            state.mempool.insert("a".repeat(64));
+            state.mempool.insert("a".repeat(64), Some(TxDetails { bytes: 715, kind: "nft" }));
             for player in state.players.values_mut() {
                 player.position = [0.0, 200.5, 0.0, 0.0, 0.0];
             }
@@ -3421,7 +3469,7 @@ mod tests {
         let one = String::from_utf8(first.try_recv().unwrap()).unwrap();
         let two = String::from_utf8(second.try_recv().unwrap()).unwrap();
         assert_eq!(one, two);
-        assert_eq!(one, "M,1,-8.00,179.50,-8.00,1,aaaaaa...aaaaaa,0,0,3\n");
+        assert_eq!(one, "M,1,-8.00,179.50,-8.00,1,aaaaaa...aaaaaa,0,0,3\nMT,1,715,nft\n");
     }
 
     #[test]
@@ -3429,7 +3477,7 @@ mod tests {
         let (server, _, _) = setup();
         {
             let mut state = server.state.lock().unwrap();
-            state.mempool.insert("a".repeat(64));
+            state.mempool.insert("a".repeat(64), None);
             for player in state.players.values_mut() {
                 player.position = [19.0, 242.0, -3.0, 0.0, 0.0];
             }
@@ -3453,7 +3501,7 @@ mod tests {
     #[test]
     fn mempool_snapshot_updates_the_herd_without_an_eight_animal_cap() {
         let (server, _, _) = setup();
-        let txids: BTreeSet<_> = (0..12).map(|id| format!("{id:064x}")).collect();
+        let txids: ChainFeed = (0..12).map(|id| (format!("{id:064x}"), None)).collect();
         {
             let mut state = server.state.lock().unwrap();
             for player in state.players.values_mut() {
@@ -3480,12 +3528,12 @@ mod tests {
             state
                 .animals
                 .iter()
-                .map(|a| a.txid.clone())
-                .collect::<BTreeSet<_>>(),
+                .map(|a| (a.txid.clone(), None))
+                .collect::<ChainFeed>(),
             txids
         );
         let survivor = state.animals[0].clone();
-        state.mempool.retain(|txid| *txid == survivor.txid);
+        state.mempool.retain(|txid, _| *txid == survivor.txid);
         drop(state);
         update_animals_at(&server, 300).unwrap();
         let state = server.state.lock().unwrap();
@@ -3511,7 +3559,7 @@ mod tests {
             state.players.get_mut(&1).unwrap().position = [0.0, 202.0, 0.0, 0.0, 0.0];
             state.players.get_mut(&2).unwrap().position = [20.0, 202.0, 0.0, 0.0, 0.0];
             let txid = "a".repeat(64);
-            state.mempool.insert(txid.clone());
+            state.mempool.insert(txid.clone(), None);
             state.animals.push(Animal { id: 1, txid, x: 0.0, y: 200.5, z: -3.0, heading: 0, health: ZOMBIE_HEALTH, wildlife: None });
             state.db.execute("INSERT INTO block (p,q,x,y,z,w) VALUES (0,-1,0,202,-1,6)", []).unwrap();
             for z in -2..=1 {
@@ -3578,7 +3626,7 @@ mod tests {
                     .unwrap();
             }
             let txid = "a".repeat(64);
-            state.mempool.insert(txid.clone());
+            state.mempool.insert(txid.clone(), None);
             state.animals.push(Animal {
                 id: 1,
                 txid,
@@ -3781,7 +3829,7 @@ mod tests {
                     ).unwrap();
                 }
                 let txid = "a".repeat(64);
-                state.mempool.insert(txid.clone());
+                state.mempool.insert(txid.clone(), None);
                 state.animals.push(Animal {
                     id: 1,
                     txid,
@@ -3825,7 +3873,7 @@ mod tests {
                     .unwrap();
             }
             let txid = "a".repeat(64);
-            state.mempool.insert(txid.clone());
+            state.mempool.insert(txid.clone(), None);
             state.animals.push(Animal {
                 id: 1,
                 txid,
@@ -3853,12 +3901,26 @@ mod tests {
     }
 
     #[test]
+    fn mob_details_require_complete_valid_records() {
+        let txid = "a".repeat(64);
+        let read = |suffix: &str| {
+            let body = format!("{txid},{suffix}");
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            read_mempool_response(response.as_bytes())
+        };
+        assert_eq!(read("1220,token\n").unwrap()[&txid], Some(TxDetails { bytes: 1220, kind: "token" }));
+        for bad in ["0,bch\n", "120,bad\n", "300,nft", "800,bch,extra\n"] {
+            assert!(read(bad).is_err());
+        }
+    }
+
+    #[test]
     fn mempool_http_response_distinguishes_empty_from_unavailable() {
         let txid = "A".repeat(64);
         let response = format!("HTTP/1.1 200 OK\r\nContent-Length: 65\r\n\r\n{txid}\n");
         assert_eq!(
             read_mempool_response(response.as_bytes()).unwrap(),
-            BTreeSet::from(["a".repeat(64)])
+            ChainFeed::from([("a".repeat(64), None)])
         );
         assert!(
             read_mempool_response(&b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"[..])

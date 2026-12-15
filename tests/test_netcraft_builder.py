@@ -14,11 +14,32 @@ spec = importlib.util.spec_from_file_location(
     "netcraft_builder", Path(__file__).resolve().parents[1] / "NetCraft" / "builder.py"
 )
 builder = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(builder)
+with patch.object(sys, "path", [str(Path(spec.origin).parent), *sys.path]):
+    spec.loader.exec_module(builder)
 TOWER_GROUND = {(0, 40, builder.TOWER_Z): builder.GRASS}
 
 
 class PreviewWorldTests(unittest.TestCase):
+    def test_plaza_fountains_and_walkable_boardwalk(self):
+        edits = builder.make_park(TOWER_GROUND, ["plaza"])
+        floor = builder.SKY_Y
+        for sx, sz in builder.CORNER_SIGNS:
+            x, z = sx * 11, sz * 10
+            self.assertEqual(edits[x, floor + 6, z], builder.WATER)
+            for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                for height in range(1, 5):
+                    self.assertEqual(edits[x + 2 * dx, floor + height, z + 2 * dz], builder.WATER)
+                self.assertEqual(edits[x + 4 * dx, floor + 1, z + 4 * dz], builder.COLOR_WHITE)
+
+        for x in range(-17, 18):
+            for z in range(-17, 18):
+                if max(abs(x), abs(z)) < 16:
+                    continue
+                avenue = abs(x) <= 3 or abs(z) <= 2
+                self.assertEqual(edits[x, floor, z], builder.CEMENT if avenue else builder.PLANK)
+                for dy in (1, 2):
+                    self.assertEqual(edits.get((x, floor + dy, z), builder.EMPTY), builder.EMPTY)
+
     def test_pillar_spheres_and_donation_qr(self):
         import segno
         address = "bitcoincash:zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqweyg7usz"
@@ -79,7 +100,33 @@ class PreviewWorldTests(unittest.TestCase):
 
         outer = {(x, z) for x in (-108, 0, 108) for z in (-108, 0, 108) if x or z}
         self.assertTrue(outer <= walk((108, 0), perimeter_only=True))
-        self.assertTrue(outer | {(-53, 0), (53, 0), (0, -53), (0, 53)} <= walk((0, 0)))
+        districts = {(sx * 54, sz * 54) for sx, sz in builder.CORNER_SIGNS}
+        self.assertTrue(outer | districts | {(-53, 0), (53, 0), (0, -53), (0, 53)} <= walk((0, 0)))
+
+    def test_temple_stairs_and_cash_globes(self):
+        city = builder.make_park({}, ["city"])
+        self.assertTrue(city.keys().isdisjoint(builder.make_park({}, ["dragon"])))
+        floor = builder.SKY_Y
+        for cx in (-54, 54):
+            for rise in range(1, 15):
+                step = (cx + 5, floor + rise, -54 + 23 - rise)
+                self.assertEqual(city[step], builder.COLOR_GOLD)
+                x, y, z = step
+                for dy in (1, 2):
+                    self.assertNotIn((x, y + dy, z), city)
+            for side in (-1, 1):
+                # Read the visible face, not a mark buried inside the sphere.
+                pixels = []
+                for dy in range(4, -5, -1):
+                    row = ""
+                    for dx in range(-5, 6):
+                        color = next(city[cx + side * dx, floor + 15 + dy, 54 + side * depth]
+                                     for depth in range(10, 0, -1)
+                                     if (cx + side * dx, floor + 15 + dy, 54 + side * depth) in city)
+                        row += "#" if color == builder.COLOR_WHITE else "."
+                    pixels.append(row.strip("."))
+                self.assertEqual(pixels, ["#.#", "######", "#...#", "#...#", "####",
+                                          "#...#", "#...#", "######", "#.#"])
 
     def test_sculpture_modules_are_independent_and_scaled(self):
         dragon = builder.make_park({}, ["dragon"])
@@ -88,6 +135,9 @@ class PreviewWorldTests(unittest.TestCase):
         self.assertGreater(max(zs) - min(zs), 75)
         self.assertGreater(min(ys), builder.SKY_Y + 20)
         self.assertLessEqual(max(ys), 255)
+        # The Rust server checks this column if the plaza spawn is obstructed.
+        _, surface = max((y, w) for (x, y, z), w in dragon.items() if (x, z) == (-19, -3))
+        self.assertIn(surface, (41, 43, 45))
 
         orbs = builder.make_park({}, ["orbs"])
         self.assertFalse(orbs.keys() & dragon.keys())

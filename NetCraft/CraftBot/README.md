@@ -28,9 +28,22 @@ Compose deployment does not publish port 4080 to the host; on its app
 network the server address is `netcraft 4080`.
 
 All bots start at the player spawn, including the sky park when installed.
-SnakeBot, MakerBot and TerraformBot walk short patrols within four blocks of
-spawn while waiting for work; patrolling never edits blocks. The humanoid stays
-at spawn, swinging at zombies within reach at night and idling during the day.
+SnakeBot, MakerBot and TerraformBot walk to marked plaza work sites, mine the
+supplied wool and build four red gates with gold lintels and green crowns.
+They only mine matching rack blocks while both markers are present, skip
+occupied destinations and return to short patrols when the jobs run out.
+They never search the surrounding terrain for replacement materials.
+
+New sky cities include the racks. To add them to an existing sky plaza, stop
+the server, back up the database and run
+`python3 NetCraft/builder.py --add-park data/netcraft.db --park-module worksites`.
+Removing the purple or cyan marker pauses that site. Saved air is preserved,
+so this command does not refill depleted racks.
+
+At night all bots defend themselves against nearby zombies. HumanoidBot also
+pursues zombies within 16 blocks of spawn and returns when the threat is gone.
+Bots ignore players, wildlife and pacified zombies.
+
 Rebuild **the worker containers**, not the browser client, to pick up bot changes:
 
 ```sh
