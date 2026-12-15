@@ -32,6 +32,11 @@ import subprocess
 import sys
 import tempfile
 
+if __package__:
+    from .CraftBot.worksites import FLOOR, SITES, worksite
+else:
+    from CraftBot.worksites import FLOOR, SITES, worksite
+
 DEFAULT_HOST = '127.0.0.1'
 DEFAULT_PORT = 4080
 
@@ -72,7 +77,7 @@ PARK_Z_MAX = 28
 WORLD_HALF_WIDTH = 124
 WORLD_Z_MIN = -124
 WORLD_Z_MAX = 124
-SKY_Y = 180
+SKY_Y = FLOOR
 OUTER_ISLAND_DISTANCE = 108
 DISTRICT_DISTANCE = OUTER_ISLAND_DISTANCE // 2
 DISTRICT_RADIUS = 35
@@ -457,7 +462,7 @@ def draw_dragon(put, box, floor):
 
     def spine(x):
         return (floor + 49 + round(9 * math.cos(x / 31)),
-                round(43 * math.sin((x + 14) / 26)))
+                round(43 * math.sin((x + 17) / 26)))
 
     for x in range(head, tail + 1):
         y, z = spine(x)
@@ -758,6 +763,15 @@ def draw_outer_islands(put, box, floor):
             box(cx - 3, cx + 3, floor, floor, cz - 3, cz + 3, PLANK)
 
 
+def draw_worksites(put, _box, _floor):
+    for site in SITES:
+        _, markers, jobs = worksite(*site)
+        for point, block in markers.items():
+            put(*point, block)
+        for source, _, block in jobs:
+            put(*source, block)
+
+
 # Bridges are layered after island terrain so their openings clear rails and plants.
 PARK_MODULES = {
     "plaza": draw_plaza,
@@ -765,6 +779,7 @@ PARK_MODULES = {
     "landmarks": draw_outer_islands,
     "terraces": draw_terraces,
     "city": draw_city,
+    "worksites": draw_worksites,
     "bridges": draw_bridges,
     "dragon": draw_dragon,
     "orbs": draw_orbs,

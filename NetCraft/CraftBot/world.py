@@ -1,4 +1,4 @@
-from ctypes import CDLL, CFUNCTYPE, c_bool, c_int, c_void_p
+from ctypes import CDLL, CFUNCTYPE, c_bool, c_float, c_int, c_void_p
 from collections import OrderedDict
 from pathlib import Path
 import os
@@ -18,6 +18,8 @@ def load_generator():
     dll.init_blocks()
     dll.is_obstacle.argtypes = [c_int]
     dll.is_obstacle.restype = c_bool
+    dll.is_hardness.argtypes = [c_int]
+    dll.is_hardness.restype = c_float
     return dll
 
 def build_generator():

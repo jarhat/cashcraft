@@ -14,7 +14,8 @@ spec = importlib.util.spec_from_file_location(
     "netcraft_builder", Path(__file__).resolve().parents[1] / "NetCraft" / "builder.py"
 )
 builder = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(builder)
+with patch.object(sys, "path", [str(Path(spec.origin).parent), *sys.path]):
+    spec.loader.exec_module(builder)
 TOWER_GROUND = {(0, 40, builder.TOWER_Z): builder.GRASS}
 
 
@@ -134,6 +135,9 @@ class PreviewWorldTests(unittest.TestCase):
         self.assertGreater(max(zs) - min(zs), 75)
         self.assertGreater(min(ys), builder.SKY_Y + 20)
         self.assertLessEqual(max(ys), 255)
+        # The Rust server checks this column if the plaza spawn is obstructed.
+        _, surface = max((y, w) for (x, y, z), w in dragon.items() if (x, z) == (-19, -3))
+        self.assertIn(surface, (41, 43, 45))
 
         orbs = builder.make_park({}, ["orbs"])
         self.assertFalse(orbs.keys() & dragon.keys())

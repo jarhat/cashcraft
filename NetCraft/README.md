@@ -312,6 +312,8 @@ northern step pyramids or the two southern pagoda districts. Each pyramid
 has ground-level passages and gold stairs to a rooftop temple. The southern
 crossroads run under giant green BCH globes, separate from the seven
 star-marked garden orbs. All four districts also connect to the outer loop.
+Four marked supply racks on the plaza let [CraftBot workers](CraftBot/README.md)
+mine wool and build gates without harvesting the surrounding city.
 The four outer landmarks, 108 blocks from the center, include a glass observatory, a
 lagoon and waterfall, ruined arches, and a grove. The park is at `y=180`;
 only verified admins can fly up using double-tap Space. To add
