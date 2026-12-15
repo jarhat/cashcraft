@@ -20,6 +20,35 @@ TOWER_GROUND = {(0, 40, builder.TOWER_Z): builder.GRASS}
 
 
 class PreviewWorldTests(unittest.TestCase):
+    def test_spawn_chest_is_in_reach_without_blocking_landings(self):
+        edits = builder.make_park(TOWER_GROUND)
+        floor = builder.SKY_Y
+        for x, z in ((0, 0), (-4, 0), (4, 0), (0, -4), (0, 4)):
+            self.assertIn(edits[x, floor, z], (builder.CEMENT, builder.GRASS))
+            for dy in (1, 2):
+                self.assertEqual(edits.get((x, floor + dy, z), builder.EMPTY), builder.EMPTY)
+        chest, = [point for point, block in edits.items() if block == 14]
+        self.assertLessEqual(math.dist((0, floor + 2, 0), chest), 6)
+        x, y, z = chest
+        self.assertEqual(y, floor + 1)
+        self.assertNotIn((x, y + 1, z), edits)
+        self.assertIn((x // 32, z // 32, x, y, z, 14), builder.park_rows({chest: edits[chest]}))
+
+    def test_island_shells_taper_and_preserve_high_terrain(self):
+        floor = builder.SKY_Y
+        summit = (186, floor - 35, 186)
+        edits = builder.make_park({**TOWER_GROUND, summit: builder.STONE})
+        self.assertNotIn(summit, edits)
+        self.assertNotIn((186, floor - 36, 186), edits)
+        for x, z, radius in ((0, 0, 28), (53, 0, 11), (-54, -54, 35),
+                             (0, -108, 15), (-108, 108, 15), (-186, 186, 35)):
+            depths = []
+            for offset in (0, radius // 2, radius - 1):
+                depths.append(max(d for d in range(1, floor) if (x + offset, floor - d, z) in edits))
+            self.assertGreaterEqual(depths[0], 40)
+            self.assertGreater(depths[0], depths[1])
+            self.assertGreater(depths[1], depths[2])
+
     def test_plaza_fountains_and_walkable_boardwalk(self):
         edits = builder.make_park(TOWER_GROUND, ["plaza"])
         floor = builder.SKY_Y
@@ -101,7 +130,14 @@ class PreviewWorldTests(unittest.TestCase):
         outer = {(x, z) for x in (-108, 0, 108) for z in (-108, 0, 108) if x or z}
         self.assertTrue(outer <= walk((108, 0), perimeter_only=True))
         districts = {(sx * 54, sz * 54) for sx, sz in builder.CORNER_SIGNS}
-        self.assertTrue(outer | districts | {(-53, 0), (53, 0), (0, -53), (0, 53)} <= walk((0, 0)))
+        skyline = {(x, z) for x in (-186, 0, 186) for z in (-186, 0, 186) if x or z}
+        self.assertTrue(outer | districts | skyline | {(-53, 0), (53, 0), (0, -53), (0, 53)} <= walk((0, 0)))
+        # Direct gate-to-gate crossings, not detours via the plaza or outer loop.
+        for lane, distance in ((-53, 54), (-186, 186), (186, 186)):
+            for x in range(-distance, distance + 1):
+                self.assertNotIn(edits.get((x, floor, lane)), (None, builder.EMPTY, builder.WATER))
+                for dy in (1, 2):
+                    self.assertEqual(edits.get((x, floor + dy, lane), builder.EMPTY), builder.EMPTY)
 
     def test_temple_stairs_and_cash_globes(self):
         city = builder.make_park({}, ["city"])

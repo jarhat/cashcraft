@@ -35,6 +35,8 @@
       #survival button:hover, #survival-open:hover, #survival button:focus-visible { border-color: #93eeb5; background: #27554c; }
       #survival button:disabled { opacity: .6; cursor: not-allowed; }
       #survival .sv-grid { display: grid; gap: 5px; margin: 8px 0; }
+      #survival .sv-belt { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      #survival .sv-belt label { display: flex; align-items: center; gap: 4px; }
       #survival select { width: 100%; min-width: 0; padding: 3px; }
       #sv-status { color: #ffe2a1; flex-basis: 100%; }
       #sv-status:empty { display: none; }
@@ -1510,7 +1512,7 @@
         const names = new Map([[0, 'Empty'], [240, 'Stone pick'], [241, 'Stone axe']]);
         const recipes = [];
         let carried = {}, pack = {}, chest = {}, tools = [], equipped = 0;
-        let station = 0, coords = '', home = '', here = '', grid = [0, 0, 0, 0], amount = 1;
+        let station = 0, coords = '', home = '', here = '', grid = [0, 0, 0, 0], amount = 'one';
         function command(text) {
           status.textContent = '';
           Module.ccall('netcraft_survival', null, ['string'], [text]);
@@ -1542,20 +1544,47 @@
           for (const [id, n] of entries) {
             const row = add(body, 'div', '', 'sv-row');
             add(row, 'span', `${label(+id)} × ${n}`);
-            function move(op, target) {
+            function move(event, op, target) {
               const room = target ? 64 - (target[id] || 0) : n;
-              const qty = Math.min(n, room, amount);
+              const mode = event?.shiftKey ? 'stack' : amount;
+              const qty = Math.min(n, room, mode === 'one' ? 1 : mode === 'half' ? Math.ceil(n / 2) : 64);
               if (qty <= 0) { status.textContent = 'Stack full.'; return; }
               command(`${op},${id},${qty}` + (op === 'put' || op === 'take' ? ',' + coords : ''));
             }
             if (action === 'pack') {
               button(row, 'Select', () => { command('select,' + id); dialog.close(); });
-              button(row, 'Pack', () => move('pack', pack));
-              if (station === 14) button(row, 'Store', () => move('put', chest));
+              button(row, 'Pack', e => move(e, 'pack', pack));
+              if (station === 14) button(row, 'Store', e => move(e, 'put', chest));
             } else {
-              button(row, action === 'take' ? 'Take' : 'Unpack', () => move(action));
+              button(row, action === 'take' ? 'Take' : 'Unpack', e => move(e, action));
             }
           }
+        }
+        function belt() {
+          const ids = Object.keys(carried).map(Number);
+          if (!ids.length) return;
+          add(body, 'h3', 'Quick belt · swap blocks with the menus');
+          const slots = add(body, 'div', '', 'sv-grid sv-belt');
+          for (let i = 0; i < Math.min(ids.length, 9); i++) {
+            const current = Module.ccall('netcraft_belt_item', 'number', ['number'], [i]);
+            const select = add(add(slots, 'label', String(i + 1)), 'select');
+            for (const id of ids) {
+              const option = add(select, 'option', `${label(id)} × ${carried[id]}`);
+              option.value = id;
+              option.selected = current === id;
+            }
+            select.onchange = () => {
+              command(`belt,${select.value},${i}`);
+              render();
+            };
+          }
+        }
+        function shape(cells) {
+          const width = Math.sqrt(cells.length);
+          const first = cells.findIndex(Boolean);
+          return cells.flatMap((id, i) => id
+            ? [`${Math.floor(i / width) - Math.floor(first / width)}:${i % width - first % width}:${id}`]
+            : []).join(';');
         }
         function crafting() {
           add(body, 'h3', grid.length === 4 ? 'Hand crafting · 2×2' : 'Workbench · 3×3');
@@ -1570,7 +1599,10 @@
           const choose = add(row, 'select');
           choose.setAttribute('aria-label', 'Fill from recipe');
           add(choose, 'option', 'Fill from recipe…');
-          for (const r of book) add(choose, 'option', `${label(r.output)} × ${r.count}`);
+          for (const r of book) {
+            const ingredients = r.cells.filter(Boolean).map(label).join(' + ');
+            add(choose, 'option', `${label(r.output)} × ${r.count} · ${ingredients}`);
+          }
           choose.onchange = () => {
             if (!choose.selectedIndex) return;
             grid = book[choose.selectedIndex - 1].cells.slice();
@@ -1589,26 +1621,32 @@
             }
             select.onchange = () => { grid[i] = +select.value; render(); };
           }
-          const match = book.find(r => r.cells.join(':') === grid.join(':'));
+          const pattern = shape(grid);
+          const match = book.find(r => r.cells.join(':') === grid.join(':')) ||
+            book.find(r => r.shape === pattern) ||
+            (grid.length === 9 && recipes.find(r => r.cells.length === 4 && r.shape === pattern));
           const missing = [];
           for (const id of new Set(grid)) {
             const deficit = grid.filter(v => v === id).length - (carried[id] || 0);
             if (id && deficit > 0) missing.push(`${deficit} ${label(id)}`);
           }
           if (missing.length) add(body, 'p', 'Need: ' + missing.join(', '));
-          const craft = button(body, match ? `Craft ${label(match.output)} × ${match.count}` : 'No matching recipe',
-            () => command('craft,' + grid.join(':') + (grid.length === 9 ? ',' + coords : '')));
-          craft.disabled = !match || !!missing.length;
+          const owned = match && match.output >= 240 && tools[match.output - 240] >= 0;
+          const craft = button(body, owned ? 'Tool owned · repair below' :
+            match ? `Craft ${label(match.output)} × ${match.count}` : 'No matching recipe',
+            () => command('craft,' + match.cells.join(':') + (match.cells.length === 9 ? ',' + coords : '')));
+          craft.disabled = !match || !!missing.length || owned;
         }
         function render() {
           if (!dialog.open) return;
           body.replaceChildren();
           add(body, 'div', `Here: ${here || '…'} · Home: ${home || 'not marked'}`);
           if (station === 53) button(body, 'Mark this workbench as home', () => command('home,' + coords));
-          else if (station !== 14) add(body, 'p', 'Aim at a chest or workbench within 6 blocks, then open Bag.');
+          else if (station !== 14) add(body, 'p', 'Right-click a nearby chest or workbench, or aim at it and open Bag.');
+          belt();
           crafting();
           add(body, 'h3', 'Tools · bonus natural drops');
-          if (tools.every(n => n < 0)) add(body, 'div', 'Craft a stone pick or axe at a workbench.');
+          if (tools.every(n => n < 0)) add(body, 'div', 'Hand tools start with 8 uses. Workbench tools start with 64.');
           tools.forEach((n, i) => {
             if (n < 0) return;
             const id = 240 + i;
@@ -1619,7 +1657,11 @@
             if (n < 64) button(row, 'Repair · 2 stone + plank', () => command('repair,' + id));
           });
           add(body, 'p', 'Death loses carried items. Packed stacks and tools are safe. Chests are public.');
-          button(body, `Move: ${amount === 1 ? 'one' : 'stack'} ⇄`, () => { amount = amount === 1 ? 64 : 1; render(); });
+          button(body, `Move: ${amount} ⇄`, () => {
+            amount = amount === 'one' ? 'stack' : amount === 'stack' ? 'half' : 'one';
+            render();
+          });
+          add(body, 'span', ' Shift-click to move a stack.');
           if (station === 14) list('Shared chest', chest, 'take', 32);
           list('Carried', carried, 'pack');
           list('Backpack', pack, 'unpack', 16);
@@ -1628,6 +1670,7 @@
           if (!dialog.open) {
             dialog.showModal();
             dialog.scrollTop = 0;
+            body.replaceChildren();
           }
           status.textContent = 'Checking nearby station…';
         };
@@ -1642,7 +1685,11 @@
               grid = [0, 0, 0, 0];
               return;
             case 'book': recipes.length = 0; return;
-            case 'recipe': recipes.push({ cells: a.split(':').map(Number), output: +b, count: +c }); return;
+            case 'recipe': {
+              const cells = a.split(':').map(Number);
+              recipes.push({ cells, shape: shape(cells), output: +b, count: +c });
+              return;
+            }
             case 'home': home = a; here = b; return;
             case 'station':
               if (station !== +a) grid = Array(+a === 53 ? 9 : 4).fill(0);
@@ -1662,13 +1709,34 @@
         openButton.addEventListener('click', () => command('open'));
         document.getElementById('sv-refresh').addEventListener('click', () => command('open'));
         document.getElementById('sv-close').addEventListener('click', () => dialog.close());
-        dialog.addEventListener('keydown', e => {
-          e.stopPropagation();
-          if (e.key === 'b' || e.key === 'B') dialog.close();
-        });
-        for (const type of ['keypress', 'mousedown', 'mouseup', 'wheel', 'touchstart', 'touchmove']) {
+        for (const type of ['mousedown', 'mouseup', 'wheel', 'touchstart', 'touchmove']) {
           dialog.addEventListener(type, e => e.stopPropagation());
         }
+      })();
+      (function() {
+        const bag = document.getElementById('survival');
+        const inspector = document.getElementById('mob-inspector');
+        const book = document.getElementById('mob-book');
+        // GLFW listens on window in capture phase, before dialog handlers.
+        // Let keyup through so held movement keys can still be released.
+        window.addEventListener('keydown', e => {
+          const dialog = bag.open ? bag : inspector.open ? inspector : null;
+          if (!dialog) return;
+          e.stopImmediatePropagation();
+          if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+          const key = e.key.toLowerCase();
+          const toggle = dialog === bag ? 'b' : book.hidden ? 'k' : 'i';
+          if (key === toggle || key === 'escape') {
+            e.preventDefault();
+            if (!e.repeat) dialog.close();
+          } else if (dialog === inspector && key === 'k' && !e.repeat) {
+            e.preventDefault();
+            Module.openBestiary();
+          }
+        }, true);
+        window.addEventListener('keypress', e => {
+          if (bag.open || inspector.open) e.stopImmediatePropagation();
+        }, true);
       })();
       (function() {
         var pending;
@@ -2250,8 +2318,10 @@
           book.addEventListener('click', Module.openBestiary);
           document.getElementById('mobile-book').addEventListener('click', Module.openBestiary);
           focus.addEventListener('click', Module.inspectMob);
-          dialog.addEventListener('close', () => request?.abort());
-          for (const event of ['keydown', 'keypress', 'mousedown', 'mouseup', 'wheel', 'touchstart', 'touchmove']) {
+          dialog.addEventListener('close', () => {
+            if (!dialog.open) request?.abort();
+          });
+          for (const event of ['mousedown', 'mouseup', 'wheel', 'touchstart', 'touchmove']) {
             dialog.addEventListener(event, e => e.stopPropagation());
           }
         })();

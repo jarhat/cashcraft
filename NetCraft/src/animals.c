@@ -15,7 +15,7 @@
 
 #define ANIMAL_PARTS 8
 #define MAX_MOB_HEALTH 10
-enum { TIGER = 1, MONKEY, ELEPHANT, GIRAFFE, DEER, FOX, SPECIES_COUNT };
+enum { TIGER = 1, MONKEY, ELEPHANT, GIRAFFE, DEER, FOX, BIRD, FISH, SPECIES_COUNT };
 
 typedef struct {
     unsigned int id;
@@ -38,14 +38,24 @@ static GLuint animal_buffer;
 static GLuint zombie_buffers[MONSTER_COUNT][2];
 static int zombie_parts[MONSTER_COUNT];
 static GLuint marking_buffers[16][4][2];
-static GLuint wildlife_buffers[SPECIES_COUNT];
+static GLuint wildlife_buffers[SPECIES_COUNT][2];
 static int wildlife_parts[SPECIES_COUNT];
 
-static void animal_position(const Animal *animal, double now, float *position) {
+static void interpolate_position(const Animal *animal, double now, float *position) {
     float t = (float)(now - animal->updated);
     t = fmaxf(0, fminf(1, t));
     for (int i = 0; i < 3; ++i) {
         position[i] = animal->from[i] + (animal->to[i] - animal->from[i]) * t;
+    }
+}
+
+static void animal_position(const Animal *animal, double now, float *position) {
+    interpolate_position(animal, now, position);
+    if (animal->species == BIRD) {
+        position[1] += .22f * sinf((float)now * 2 + animal->id);
+    } else if (animal->species == FISH) {
+        // Let the back and dorsal fin break the opaque water surface.
+        position[1] += .43f;
     }
 }
 
@@ -77,19 +87,19 @@ void animals_update(unsigned int id, float x, float y, float z, int heading, con
         animals[i] = (Animal){.id = id, .from = {x, y, z}, .to = {x, y, z},
             .tx = {.scale = 100, .speed = 100, .max_health = ZOMBIE_HEALTH}};
     } else {
-        animal_position(&animals[i], now, animals[i].from);
+        interpolate_position(&animals[i], now, animals[i].from);
     }
     animals[i].to[0] = x; animals[i].to[1] = y; animals[i].to[2] = z;
     animals[i].heading = heading;
     animals[i].pacified = pacified;
     animals[i].health = health;
     animals[i].species = species;
+    animals[i].updated = now;
     if (species) {
-        static const char *names[] = {"", "Tiger", "Monkey", "Elephant", "Giraffe", "Deer", "Fox"};
+        static const char *names[] = {"", "Tiger", "Monkey", "Elephant", "Giraffe", "Deer", "Fox", "Bird", "Fish"};
         strcpy(animals[i].name, names[species]);
         return;
     }
-    animals[i].updated = now;
     if (strlen(name) == ANIMAL_NAME_LENGTH &&
         strspn(name, "0123456789abcdef.") == ANIMAL_NAME_LENGTH) {
         memcpy(animals[i].name, name, ANIMAL_NAME_LENGTH + 1);
@@ -291,8 +301,10 @@ void animals_shutdown(void) {
         }
     }
     for (int i = 1; i < SPECIES_COUNT; ++i) {
-        del_buffer(wildlife_buffers[i]);
-        wildlife_buffers[i] = 0;
+        for (int pose = 0; pose < 2; ++pose) {
+            del_buffer(wildlife_buffers[i][pose]);
+            wildlife_buffers[i][pose] = 0;
+        }
     }
 }
 
@@ -400,7 +412,7 @@ static GLuint make_zombie_buffer(Monster monster, int pose) {
     return gen_faces(10, parts * 6, data);
 }
 
-static GLuint make_wildlife_buffer(int species) {
+static GLuint make_wildlife_buffer(int species, int pose) {
     GLfloat *data = malloc_faces(10, 16 * 6);
     int parts = 0;
 #define PART(x, y, z, sx, sy, sz, material) \
@@ -408,7 +420,28 @@ static GLuint make_wildlife_buffer(int species) {
     int coat = species == ELEPHANT ? Item_STONE :
         species == GIRAFFE ? Item_SAND :
         species == TIGER || species == FOX ? Item_BRICK : Item_WOOD;
-    if (species == MONKEY) {
+    if (species == BIRD) {
+        float flap = pose ? .12f : -.12f;
+        PART(0, 0, 0, .36f, .31f, .68f, Item_COLOR_00);
+        PART(0, .13f, -.30f, .32f, .30f, .31f, Item_COLOR_11);
+        PART(0, .09f, -.52f, .16f, .10f, .19f, Item_COLOR_04);
+        PART(0, .04f, .45f, .29f, .09f, .34f, Item_COLOR_11);
+        for (int side = -1; side <= 1; side += 2) {
+            PART(side * .16f, .17f, -.36f, .04f, .07f, .07f, Item_COLOR_15);
+            PART(side * .38f, flap * .5f, 0, .46f, .14f, .41f, Item_COLOR_09);
+            PART(side * .78f, flap * 1.5f, .07f, .38f, .12f, .30f, Item_COLOR_11);
+        }
+    } else if (species == FISH) {
+        float sway = pose ? .07f : -.07f;
+        PART(0, 0, -.07f, .24f, .32f, .56f, Item_COLOR_04);
+        PART(0, 0, -.04f, .25f, .33f, .10f, Item_COLOR_00);
+        PART(0, .19f, .04f, .06f, .10f, .20f, Item_COLOR_14);
+        PART(sway, 0, .31f, .10f, .37f, .23f, Item_COLOR_14);
+        for (int side = -1; side <= 1; side += 2) {
+            PART(side * .12f, .06f, -.26f, .04f, .07f, .07f, Item_COLOR_15);
+            PART(side * .16f, -.06f, .09f, .10f, .06f, .17f, Item_COLOR_14);
+        }
+    } else if (species == MONKEY) {
         PART(0, .58f, 0, .45f, .49f, .35f, coat);
         PART(0, .99f, -.08f, .46f, .42f, .42f, coat);
         PART(0, .96f, -.30f, .32f, .26f, .09f, Item_PLANK);
@@ -483,8 +516,10 @@ void animals_render(Attrib *attrib, float *view, float x, float y, float z, int 
         int species = animals[i].species;
         float head_y = 1.13f, head_z = -.7f;
         if (species) {
-            if (!wildlife_buffers[species]) wildlife_buffers[species] = make_wildlife_buffer(species);
-            draw_triangles_3d_ao(attrib, wildlife_buffers[species], wildlife_parts[species] * 36);
+            int pose = (species == BIRD || species == FISH) ? ((int)(now * 5) + animals[i].id) % 2 : 0;
+            GLuint *buffer = &wildlife_buffers[species][pose];
+            if (!*buffer) *buffer = make_wildlife_buffer(species, pose);
+            draw_triangles_3d_ao(attrib, *buffer, wildlife_parts[species] * 36);
         } else if (night && !animals[i].pacified) {
             Monster monster = animals[i].monster;
             int pose = (int)(now * 3 * tx->speed / 100.) % 2;
@@ -523,7 +558,7 @@ void animals_render_names(Attrib *attrib, float *view, float x, float y, float z
         animal_position(&animals[i], now, pos);
         float dx = pos[0] - x, dy = pos[1] - y, dz = pos[2] - z;
         if (dx * dx + dy * dy + dz * dz > 32 * 32) continue;
-        static const float wildlife_height[] = {0, 1.75f, 1.45f, 2.55f, 3.85f, 2.02f, 1.10f};
+        static const float wildlife_height[] = {0, 1.75f, 1.45f, 2.55f, 3.85f, 2.02f, 1.10f, .65f, .58f};
         int species = animals[i].species;
         pos[1] += species ? wildlife_height[species] :
             (night && !animals[i].pacified ? 2.48f : 1.6f) * animals[i].tx.scale / 100.f;

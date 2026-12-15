@@ -3334,33 +3334,60 @@ EMSCRIPTEN_KEEPALIVE const char *netcraft_item_name(int item) {
     return item > 0 && item < 256 && block_names[item] ? block_names[item] : "Block";
 }
 
+EMSCRIPTEN_KEEPALIVE int netcraft_belt_item(int slot) {
+    return slot >= 0 && slot < BELT_SIZE && slot < inventory_item_count ? inventory_items[slot] : 0;
+}
+
+static void release_game_controls(void) {
+    mining_stop();
+    building_stop();
+    glfwSetInputMode(g->window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+}
+
+static bool open_bag(bool station_only) {
+    if (!online_ready || g->mode != MODE_ONLINE || g->typing) return false;
+    int x = 0, y = 0, z = 0, face;
+    int target = get_targeted_block(&x, &y, &z, &face);
+    State *s = &g->players->state;
+    bool station = (target == Item_CHEST || target == Item_WORKBENCH) &&
+        hypotf(hypotf(x - s->x, z - s->z), y - s->y) <= 6;
+    if (station_only && !station) return false;
+    release_game_controls();
+    EM_ASM(Module.openSurvival(););
+    if (station) {
+        char message[64];
+        snprintf(message, sizeof(message), "SV,open,%d,%d,%d\n", x, y, z);
+        client_send(message);
+    } else {
+        client_send("SV,open\n");
+    }
+    return true;
+}
+
 EMSCRIPTEN_KEEPALIVE void netcraft_survival(const char *command) {
     if (!online_ready || g->mode != MODE_ONLINE || g->typing) return;
-    char message[160];
     if (strcmp(command, "open") == 0) {
-        int x = 0, y = 0, z = 0, face;
-        mining_stop();
-        building_stop();
-        int target = get_targeted_block(&x, &y, &z, &face);
-        glfwSetInputMode(g->window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-        EM_ASM(Module.openSurvival(););
-        if (target == Item_CHEST || target == Item_WORKBENCH) {
-            snprintf(message, sizeof(message), "SV,open,%d,%d,%d\n", x, y, z);
+        open_bag(false);
+    } else if (strncmp(command, "belt,", 5) == 0) {
+        int item, slot;
+        if (sscanf(command + 5, "%d,%d", &item, &slot) == 2 &&
+            Inventory_assign(&g->inventory, item, slot)) {
+            sync_inventory_items();
         } else {
-            snprintf(message, sizeof(message), "SV,open\n");
+            EM_ASM(Module.survivalPacket('error,That belt slot or item is unavailable.'););
         }
     } else if (strncmp(command, "select,", 7) == 0) {
         int item = atoi(command + 7);
         for (int i = 0; i < inventory_item_count; i++) {
             if (inventory_items[i] == item) g->item_index = i;
         }
-        return;
     } else {
         size_t len = strlen(command);
         if (!survival_synced || len > 128 || strspn(command, "abcdefghijklmnopqrstuvwxyz0123456789,:-") != len) return;
+        char message[160];
         snprintf(message, sizeof(message), "SV,%s\n", command);
+        client_send(message);
     }
-    client_send(message);
 }
 #endif
 
@@ -3570,15 +3597,20 @@ void on_key(GLFWwindow *window, int key, int scancode, int action, int mods) {
         return;
     }
 #ifdef __EMSCRIPTEN__
-    if (key == 'B' && !g->typing && !control && !super) {
-        netcraft_survival("open");
-        return;
-    }
-    if (!g->typing && !control && !super &&
-        ((key == 'I' && EM_ASM_INT(return Module.inspectMob();)) ||
-         (key == 'K' && EM_ASM_INT(return Module.openBestiary();)))) {
-        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-        return;
+    if (!g->typing && !control && !super && !(mods & GLFW_MOD_ALT)) {
+        if (key == 'B') {
+            if (!open_bag(false)) add_message("Bag is available when connected to the server.");
+            return;
+        }
+        if (key == 'I' || key == 'K') {
+            if (key == 'I' && !EM_ASM_INT(return Module.inspectMob();)) {
+                add_message("Aim at a transaction creature to inspect it.");
+                return;
+            }
+            if (key == 'K') EM_ASM(Module.openBestiary(););
+            release_game_controls();
+            return;
+        }
     }
 #endif
     if (key == CRAFT_KEY_CROUCH && !g->typing) {
@@ -3819,6 +3851,11 @@ void on_mouse_button(GLFWwindow *window, int button, int action, int mods) {
             if (control) {
                 on_light();
             }
+#ifdef __EMSCRIPTEN__
+            else if (!(mods & GLFW_MOD_SHIFT) && !g->crouching && open_bag(true)) {
+                return;
+            }
+#endif
             else {
                 building_start();
             }

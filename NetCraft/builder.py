@@ -14,7 +14,7 @@ saved blocks, lights and signs are preserved. For targeted changes to saved
 blocks, use --apply-terrain with --replace-blocks and reviewed JSON modules.
 Repeat --park-module to build only selected features from the built-in park.
 Selections do not add dependencies: orbs sit on the gardens, and bridges
-connect the plaza, gardens, city, landmarks and terraces.
+connect the plaza, gardens, city, landmarks, terraces and skyline.
 Building park modules requires a C compiler; applying JSON terrain does not.
 Coordinates are [x, y, z]. Block IDs match NetCraft/src/item.h.
 """
@@ -74,10 +74,12 @@ COLOR_BLACK = 47
 PARK_HALF_WIDTH = 28
 PARK_Z_MIN = -25
 PARK_Z_MAX = 28
-WORLD_HALF_WIDTH = 124
-WORLD_Z_MIN = -124
-WORLD_Z_MAX = 124
+SKYLINE_DISTANCE = 186
+WORLD_HALF_WIDTH = SKYLINE_DISTANCE + 35
+WORLD_Z_MIN = -WORLD_HALF_WIDTH
+WORLD_Z_MAX = WORLD_HALF_WIDTH
 SKY_Y = FLOOR
+KEEL_DEPTH = 54
 OUTER_ISLAND_DISTANCE = 108
 DISTRICT_DISTANCE = OUTER_ISLAND_DISTANCE // 2
 DISTRICT_RADIUS = 35
@@ -277,7 +279,7 @@ def terrain_in_park():
         for p in range(-WORLD_HALF_WIDTH // 32, WORLD_HALF_WIDTH // 32 + 1):
             for q in range(WORLD_Z_MIN // 32, WORLD_Z_MAX // 32 + 1):
                 def collect(x, y, z, w, _):
-                    if (y >= SKY_Y - 32 or (x == 0 and z == TOWER_Z)) and (
+                    if (y >= SKY_Y - KEEL_DEPTH or (x == 0 and z == TOWER_Z)) and (
                             x // 32 == p and z // 32 == q and
                             -WORLD_HALF_WIDTH <= x <= WORLD_HALF_WIDTH and
                             WORLD_Z_MIN <= z <= WORLD_Z_MAX and w > 0):
@@ -294,11 +296,18 @@ def make_park(terrain, modules=None):
     if unknown:
         raise ValueError(f"Unknown park modules: {', '.join(sorted(unknown))}")
     edits = {}
+    # Some of the old-world mountain forests reach almost to the underside.
+    canopy = {}
+    for (x, y, z), block in terrain.items():
+        if block not in (EMPTY, CLOUD):
+            canopy[x, z] = max(y, canopy.get((x, z), 0))
 
     def put(x, y, z, block):
         if not (-WORLD_HALF_WIDTH <= x <= WORLD_HALF_WIDTH and
                 WORLD_Z_MIN <= z <= WORLD_Z_MAX and 1 <= y <= 255):
             raise ValueError("Park structure extends outside its footprint")
+        if y < floor and y <= canopy.get((x, z), 0) and (x, z) != (0, TOWER_Z):
+            return
         edits[x, y, z] = block
 
     def box(x1, x2, y1, y2, z1, z2, block):
@@ -312,9 +321,19 @@ def make_park(terrain, modules=None):
             else:
                 draw(put, box, floor)
     for point in edits:
-        if point[1] >= floor - 32 and terrain.get(point, EMPTY) not in (EMPTY, CLOUD):
+        if point[1] >= floor - KEEL_DEPTH and terrain.get(point, EMPTY) not in (EMPTY, CLOUD):
             raise ValueError(f"Sky park intersects natural terrain at {point}; raise SKY_Y")
     return edits
+
+
+def draw_keel(put, floor, x, z, depth, slope, trim, core):
+    # Overlap adjacent steps by one block to close the shell without filling
+    # the entire island. A solid central spine runs down to the crystal tip.
+    for down in range(1 if core else max(1, depth - slope), depth + 1):
+        block = DIRT if down <= 2 else STONE if down % 7 < 3 else COBBLE
+        if down % 12 == 0 or core and down == depth:
+            block = trim
+        put(x, floor - down, z, block)
 
 
 def draw_plaza(put, box, floor, terrain):
@@ -337,10 +356,14 @@ def draw_plaza(put, box, floor, terrain):
         for z in range(PARK_Z_MIN, PARK_Z_MAX + 1):
             path = abs(x) <= 3 or abs(z) <= 2
             put(x, floor, z, CEMENT if path else GRASS)
+            edge = min(PARK_HALF_WIDTH - abs(x), z - PARK_Z_MIN, PARK_Z_MAX - z)
+            draw_keel(put, floor, x, z, 2 + edge * 2, 2, COLOR_GREEN, x == z == 0)
             if x in (-PARK_HALF_WIDTH, PARK_HALF_WIDTH) or z in (PARK_Z_MIN, PARK_Z_MAX):
                 put(x, floor + 1, z, COLOR_WHITE)
 
     draw_fountain_walk(put, box, floor)
+    # In reach of the default landing, off the five Rust spawn candidates.
+    put(3, floor + 1, -3, CHEST)
 
     # Four layered evergreen trees with trunks, ornaments and golden stars.
     for tx, tz in TREE_POSITIONS:
@@ -430,11 +453,9 @@ def draw_gardens(put, box, floor):
                 if distance > 121:
                     continue
                 put(cx + dx, floor, cz + dz, GRASS)
-                for depth in range(1, 6):
-                    if distance <= (11 - depth) ** 2:
-                        put(cx + dx, floor - depth, cz + dz,
-                            DIRT if depth < 3 else COBBLE)
-                if distance < 25 and (dx * 17 + dz * 13) % 13 == 1:
+                depth = 2 + 4 * (11 - math.isqrt(distance))
+                draw_keel(put, floor, cx + dx, cz + dz, depth, 4, COLOR_CYAN, distance == 0)
+                if dx and dz and distance < 25 and (dx * 17 + dz * 13) % 13 == 1:
                     put(cx + dx, floor + 1, cz + dz, YELLOW_FLOWER)
         for dx in (-2, 2):
             for dz in (-2, 2):
@@ -640,11 +661,8 @@ def draw_district_island(put, floor, cx, cz, trim):
             lane = min(abs(dx), abs(dz))
             block = CEMENT if lane <= 2 else COLOR_GOLD if lane == 3 else GRASS
             put(x, floor, z, block)
-            # A hollow, terraced stone keel keeps the large islands light.
-            depth = 1 + edge // 2
-            put(x, floor - depth, z, COBBLE if depth % 4 else trim)
-            if edge % 2 == 0 and depth > 1:
-                put(x, floor - depth + 1, z, STONE)
+            depth = 2 + edge * (KEEL_DEPTH - 2) // DISTRICT_RADIUS
+            draw_keel(put, floor, x, z, depth, 2, trim, dx == dz == 0)
 
 
 def draw_city(put, box, floor):
@@ -675,6 +693,17 @@ def draw_bridge(put, floor, axis, first, last, lane=0):
             if edge and distance % 8 == 0:
                 put(x, floor + 2, z, COLOR_GOLD)
                 put(x, floor - 1, z, COBBLE)
+            if edge and abs(last - first) >= 30:
+                # Repeating suspension spans with lantern-topped piers.
+                span = distance % 24
+                cable = 2 + (span - 12) ** 2 // 24
+                put(x, floor + cable, z, WOOD)
+                if span % 4 == 0:
+                    for rise in range(2, cable):
+                        put(x, floor + rise, z, COLOR_WHITE if span else WOOD)
+                if not span:
+                    put(x, floor + cable + 1, z, COLOR_GOLD)
+                    put(x, floor + cable + 2, z, GLASS)
 
 
 def draw_bridges(put, _box, floor):
@@ -691,6 +720,18 @@ def draw_bridges(put, _box, floor):
             draw_bridge(put, floor, axis, side * 2, side * 24, lane * 36)
             draw_bridge(put, floor, axis, side * (DISTRICT_DISTANCE + DISTRICT_RADIUS),
                         side * (outer - 2), lane * DISTRICT_DISTANCE)
+            draw_bridge(put, floor, axis, side * DISTRICT_RADIUS,
+                        side * (SKYLINE_DISTANCE - DISTRICT_RADIUS), lane * SKYLINE_DISTANCE)
+
+    # Pass through the north garden between the orb pedestals, one block
+    # south of the temple centerline. The southern spoke skirts the lagoon.
+    for side in (-1, 1):
+        draw_bridge(put, floor, "x", side * 10, side * (DISTRICT_DISTANCE - DISTRICT_RADIUS),
+                    -GARDEN_DISTANCE)
+    for axis, side in ISLAND_DIRECTIONS:
+        lane = 9 if axis == "z" and side > 0 else 0
+        draw_bridge(put, floor, axis, side * (outer + 8),
+                    side * (SKYLINE_DISTANCE - DISTRICT_RADIUS), lane)
 
 
 def draw_tree(put, box, floor, x, z):
@@ -711,11 +752,8 @@ def draw_rock_island(put, floor, cx, cz):
                 continue
             path = min(abs(dx), abs(dz)) <= 1
             put(cx + dx, floor, cz + dz, CEMENT if path else GRASS)
-            depth = min(13, round((edge - radius) * .8))
-            for down in range(1, depth + 1):
-                block = DIRT if down <= 2 else (
-                    COLOR_CYAN if down > 7 and (dx * 13 + dz * 7 + down) % 23 == 0 else COBBLE)
-                put(cx + dx, floor - down, cz + dz, block)
+            depth = 2 + 3 * max(0, 15 - math.floor(radius))
+            draw_keel(put, floor, cx + dx, cz + dz, depth, 3, COLOR_CYAN, radius == 0)
             if not path and radius < 14 and (dx * 13 + dz * 7) % 23 == 1:
                 put(cx + dx, floor + 1, cz + dz, YELLOW_FLOWER if dx % 2 else RED_FLOWER)
 
@@ -763,6 +801,87 @@ def draw_outer_islands(put, box, floor):
             box(cx - 3, cx + 3, floor, floor, cz - 3, cz + 3, PLANK)
 
 
+def draw_skyline(put, box, floor):
+    # The four gates of each summit line up with the avenues on the ring.
+    for (sx, sz), color in zip(CORNER_SIGNS, (COLOR_PURPLE, COLOR_GREEN, COLOR_RED, COLOR_BLUE)):
+        cx, cz = sx * SKYLINE_DISTANCE, sz * SKYLINE_DISTANCE
+        draw_district_island(put, floor, cx, cz, color)
+        draw_temple(put, box, floor, cx, cz, color)
+        for i, j in CORNER_SIGNS:
+            # Reflecting pools with golden lotus lamps at the four corners.
+            x, z = cx + i * 24, cz + j * 24
+            for dx in range(-3, 4):
+                for dz in range(-3, 4):
+                    if abs(dx) + abs(dz) <= 3:
+                        put(x + dx, floor - 1, z + dz, color)
+                        put(x + dx, floor, z + dz, WATER)
+            put(x, floor + 1, z, COLOR_GOLD)
+            for dx, dz in CORNER_SIGNS:
+                put(x + dx, floor + 1, z + dz, COLOR_WHITE)
+            draw_tree(put, box, floor, cx + i * 29, cz + j * 12)
+            draw_tree(put, box, floor, cx + i * 12, cz + j * 29)
+
+    for axis, side in ISLAND_DIRECTIONS:
+        cx, cz = (side * SKYLINE_DISTANCE, 0) if axis == "x" else (0, side * SKYLINE_DISTANCE)
+        draw_district_island(put, floor, cx, cz, COLOR_CYAN)
+        for sx, sz in CORNER_SIGNS:
+            x, z = cx + sx * 16, cz + sz * 16
+            if cx < 0:  # Windmills: square towers and four offset sails.
+                for rise in range(1, 18):
+                    r = 4 - rise // 8
+                    box(x - r, x + r, floor + rise, floor + rise, z - r, z + r,
+                        WOOD if rise % 7 == 0 else COLOR_WHITE)
+                for point in pyramid(x - 4, x + 4, floor + 18, z - 4, z + 4, fill=True):
+                    put(*point, COLOR_RED)
+                box(x - 1, x + 1, floor + 14, floor + 14, z - 5, z - 2, WOOD)
+                for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+                    for length in range(1, 12):
+                        u, v = x + dx * length, floor + 14 + dy * length
+                        put(u, v, z - 5, WOOD)
+                        if length >= 4:
+                            for width in (1, 2):
+                                put(u - dy * width, v + dx * width, z - 5, PLANK)
+                put(x, floor + 14, z - 6, COLOR_GOLD)
+            elif cx > 0:  # Conservatories with open doors and glass roofs.
+                for u, v, w in sphere(x, floor + 3, z, 10):
+                    if v >= floor + 3:
+                        put(u, v, w, COLOR_GREEN if (u - x) % 5 == 0 else GLASS)
+                for dx, dz in CORNER_SIGNS:
+                    box(x + dx * 7, x + dx * 7, floor + 1, floor + 3, z + dz * 7, z + dz * 7, WOOD)
+                    draw_tree(put, box, floor, x + dx * 3, z + dz * 3)
+                draw_fountain_bed(put, floor, x, z)
+            elif cz < 0:  # Moored balloons with striped envelopes and baskets.
+                color = COLOR_PURPLE if sx == sz else COLOR_CYAN
+                for u, v, w in sphere(x, floor + 19, z, 10):
+                    put(u, v, w, color if (v - floor) % 6 < 4 else COLOR_WHITE)
+                box(x - 3, x + 3, floor, floor, z - 3, z + 3, PLANK)
+                for dx, dz in CORNER_SIGNS:
+                    box(x + dx * 3, x + dx * 3, floor + 1, floor + 10, z + dz * 3, z + dz * 3, WOOD)
+                box(x - 1, x + 1, floor + 8, floor + 9, z - 1, z + 1, COLOR_GOLD)
+            else:  # Bazaar with striped awnings, counters and flower boxes.
+                for dx, dz in CORNER_SIGNS:
+                    u, v = x + dx * 6, z + dz * 6
+                    for i, j in CORNER_SIGNS:
+                        box(u + i * 3, u + i * 3, floor + 1, floor + 4, v + j * 3, v + j * 3, WOOD)
+                    for strip in range(-4, 5):
+                        y = floor + 6 - abs(strip) // 2
+                        cloth = COLOR_RED if dx == dz else COLOR_BLUE
+                        box(u - 4, u + 4, y, y, v + strip, v + strip, cloth if strip % 2 else COLOR_WHITE)
+                    box(u - 2, u + 2, floor + 1, floor + 1, v, v, PLANK)
+                    for offset in (-2, 0, 2):
+                        put(u + offset, floor + 2, v, RED_FLOWER if offset else YELLOW_FLOWER)
+
+
+def draw_fountain_bed(put, floor, x, z):
+    for dx in range(-2, 3):
+        for dz in range(-2, 3):
+            if dx * dx + dz * dz <= 4:
+                put(x + dx, floor, z + dz, COLOR_BLUE)
+                put(x + dx, floor + 1, z + dz, WATER)
+    put(x, floor + 2, z, WATER)
+    put(x, floor + 3, z, WATER)
+
+
 def draw_worksites(put, _box, _floor):
     for site in SITES:
         _, markers, jobs = worksite(*site)
@@ -779,6 +898,7 @@ PARK_MODULES = {
     "landmarks": draw_outer_islands,
     "terraces": draw_terraces,
     "city": draw_city,
+    "skyline": draw_skyline,
     "worksites": draw_worksites,
     "bridges": draw_bridges,
     "dragon": draw_dragon,
