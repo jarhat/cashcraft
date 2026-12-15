@@ -20,6 +20,7 @@ from PIL import Image, ImageOps
 from fastapi import FastAPI, HTTPException, Request, Response
 from urllib.parse import parse_qs, urlsplit
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from reward_broadcast import broadcast_reward
 
@@ -1178,29 +1179,46 @@ def netcraft_admin_proof(proof: NetcraftAdminProof, request: Request) -> Respons
     return Response(status_code=204 if configured in (claimed, address) else 202)
 
 
-_mob_kinds: dict[str, str] = {}
+_mob_kinds: dict[str, tuple[str, int, str]] = {}
 _mob_lock = threading.Lock()
 
 
-def _mob_outputs(txid: str, tx: dict) -> str:
+def _mob_outputs(txid: str, tx: dict) -> tuple[str, int, str]:
     if (not isinstance(tx, dict) or tx.get("txid") != txid
             or not isinstance(tx.get("vout"), list) or not tx["vout"]):
         raise ValueError("Invalid transaction")
-    kind = "bch"
+    total = 0
+    categories = set()
+    nfts = set()
     for output in tx["vout"]:
-        if not isinstance(output, dict):
+        if not isinstance(output, dict) or type(output.get("value")) not in (int, float):
             raise ValueError("Invalid output")
+        value = output["value"]
+        if not 0 <= value <= 21_000_000:
+            raise ValueError("Invalid BCH value")
+        try:
+            total += _satoshis(value)
+        except RuntimeError as exc:
+            raise ValueError("Invalid BCH precision") from exc
+        if total > 2_100_000_000_000_000:
+            raise ValueError("Invalid transaction total")
         if "tokenData" not in output:
             continue
         token = output["tokenData"]
-        if not isinstance(token, dict) or not TXID_RE.fullmatch(str(token.get("category"))):
+        if not isinstance(token, dict) or not isinstance(token.get("category"), str) or not CATEGORY_RE.fullmatch(token["category"]):
             raise ValueError("Invalid CashToken")
+        category = token["category"].lower()
+        categories.add(category)
         if "nft" in token:
             if not isinstance(token["nft"], dict):
                 raise ValueError("Invalid NFT")
-            return "nft"
-        kind = "token"
-    return kind
+            nfts.add(category)
+    # Category IDs are transaction hashes. Pick one independently of output order.
+    if nfts:
+        return "nft", total, min(nfts)
+    if categories:
+        return "token", total, min(categories)
+    return "bch", total, "-"
 
 
 def _mob_snapshot(entries: dict) -> str:
@@ -1248,7 +1266,29 @@ def _mob_snapshot(entries: dict) -> str:
                     logger.warning("Some NetCraft mob details unavailable; retrying next poll")
             except (httpx.HTTPError, ValueError):
                 logger.warning("NetCraft mob details unavailable; retaining transaction sizes")
-        return "".join(f"{key},{size},{_mob_kinds.get(key, 'unknown')}\n" for key, size in sizes.items())
+        lines = []
+        for key, size in sizes.items():
+            if key in _mob_kinds:
+                kind, total, category = _mob_kinds[key]
+                lines.append(f"{key},{size},{kind},{total},{category}\n")
+            else:
+                lines.append(f"{key},{size},unknown\n")
+        return "".join(lines)
+
+
+@app.get("/api/netcraft/transaction/{txid}")
+def netcraft_transaction(txid: str) -> Response:
+    # Only inspect transactions already decoded for the live herd.
+    if not TXID_RE.fullmatch(txid) or txid not in _mob_kinds:
+        raise HTTPException(status_code=404, detail="Transaction no longer in the herd or still decoding.")
+    try:
+        tx = bch_rpc("getrawtransaction", [txid, True])
+        kind, total, category = _mob_outputs(txid, tx)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Transaction details unavailable.") from exc
+    return JSONResponse({
+        "totalBCH": _bch_amount(total), "kind": kind, "category": category, "transaction": tx,
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/internal/netcraft-mempool")

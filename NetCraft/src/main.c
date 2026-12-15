@@ -3483,6 +3483,12 @@ void on_key(GLFWwindow *window, int key, int scancode, int action, int mods) {
     if (action != GLFW_PRESS) {
         return;
     }
+#ifdef __EMSCRIPTEN__
+    if (key == 'I' && !g->typing && !control && !super && EM_ASM_INT(return Module.inspectMob();)) {
+        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        return;
+    }
+#endif
     if (key == CRAFT_KEY_CROUCH && !g->typing) {
         if (super) {
             g->crouching = false;
@@ -4148,10 +4154,8 @@ void parse_buffer(char *buffer, int len) {
         if (line[0] == 'M' && sscanf(line, "MD,%u", &animal_id) == 1) {
             animals_remove(animal_id);
         }
-        unsigned int tx_bytes;
-        char tx_kind[8];
-        if (line[0] == 'M' && sscanf(line, "MT,%u,%u,%7s", &animal_id, &tx_bytes, tx_kind) == 3) {
-            animals_transaction(animal_id, tx_bytes, tx_kind);
+        if (!strncmp(line, "MT,", 3)) {
+            animals_transaction(line);
         }
         if (!strcmp(line, "WA,0") || !strcmp(line, "WA,1")) {
             set_admin_tools(line[3] == '1');
@@ -5160,6 +5164,26 @@ void render_scene() {
     }
 
     // RENDER TEXT //
+#ifdef __EMSCRIPTEN__
+    static double next_inspection;
+    double now = glfwGetTime();
+    if (now >= next_inspection || next_inspection > now + .1) {
+        next_inspection = now + .1;
+        const MobTransaction *tx = NULL;
+        if (g->initialized && g->show_ui && !g->typing) {
+            State *camera = &player->state;
+            float vx, vy, vz;
+            get_sight_vector(camera->rx, camera->ry, &vx, &vy, &vz);
+            float range = 12;
+            if (target_w && player == me) {
+                range = hypotf(hypotf(target_x - s->x, target_z - s->z), target_y - s->y);
+            }
+            tx = animals_inspect(camera->x, camera->y, camera->z, vx, vy, vz, range);
+        }
+        EM_ASM(Module.focusMob($0 ? UTF8ToString($0) : "", $1 ? UTF8ToString($1) : "");,
+            tx ? tx->txid : NULL, tx ? tx->details : NULL);
+    }
+#endif
     char text_buffer[1024];
     float tx = ts / 2;
     float ty = g->height - ts;

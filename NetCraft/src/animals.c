@@ -26,7 +26,7 @@ typedef struct {
     int health;
     int species;
     Monster monster;
-    char details[48];
+    MobTransaction tx;
     char name[ANIMAL_NAME_LENGTH + 1];
 } Animal;
 
@@ -99,15 +99,57 @@ Monster transaction_monster(unsigned int bytes, const char *kind) {
     return bytes >= 4000 ? GOLEM : bytes >= 500 ? BRUTE : ZOMBIE;
 }
 
-void animals_transaction(unsigned int id, unsigned int bytes, const char *kind) {
+void animals_transaction(const char *packet) {
+    unsigned int id, bytes;
+    unsigned long long sats;
+    char kind[8], txid[65] = {0}, category[65], trailing;
+    int fields = sscanf(packet, "MT,%u,%u,%7[^,],%64[0-9a-f],%llu,%64[0-9a-f-]%c",
+        &id, &bytes, kind, txid, &sats, category, &trailing);
+    if (fields != 3 && fields != 4 && fields != 6) return;
+    if (fields >= 4 && strlen(txid) != 64) return;
     size_t i = animal_index(id);
     if (i == animal_count || animals[i].id != id || animals[i].species || !bytes || bytes > 1000000) return;
     Animal *a = &animals[i];
-    a->monster = transaction_monster(bytes, kind);
-    const char *type = a->monster == REGENT ? "CashToken NFT" : a->monster == WRAITH ? "CashToken" :
+    const char *type = !strcmp(kind, "nft") ? "CashToken NFT" : !strcmp(kind, "token") ? "CashToken" :
         !strcmp(kind, "bch") ? "BCH" : "Unknown";
-    static const char *names[] = {"Zombie", "Brute", "Golem", "Wraith", "Regent"};
-    snprintf(a->details, sizeof(a->details), "%s | %u B | %s", names[a->monster], bytes, type);
+    static const char *names[] = {"Zombie", "Brute", "Golem", "Wraith", "Regent", "Skitter", "Bat"};
+    char value[32] = "";
+    if (fields == 6) {
+        if (sats > 2100000000000000ULL) return;
+        if (!strcmp(kind, "bch") && !strcmp(category, "-")) {
+            a->monster = sats < 1000000 ? SKITTER : sats < 100000000 ? BRUTE : GOLEM;
+        } else if ((!strcmp(kind, "token") || !strcmp(kind, "nft")) &&
+                   strspn(category, "0123456789abcdef") == 64) {
+            static const Monster species[] = {WRAITH, REGENT, BAT, SKITTER};
+            unsigned int hash = 0;
+            for (int j = 0; j < 64; ++j) hash = hash * 31 + (unsigned char)category[j];
+            a->monster = species[hash >> 30];
+        } else return;
+        snprintf(value, sizeof(value), "%llu.%08llu BCH", sats / 100000000, sats % 100000000);
+        if (!strcmp(kind, "bch")) type = "";
+    } else {
+        a->monster = transaction_monster(bytes, kind);
+    }
+    strcpy(a->tx.txid, txid);
+    snprintf(a->tx.details, sizeof(a->tx.details), "%s | %u B | %s%s%s", names[a->monster], bytes,
+        type, *type && *value ? " | " : "", value);
+}
+
+const MobTransaction *animals_inspect(float x, float y, float z, float vx, float vy, float vz, float range) {
+    const MobTransaction *target = NULL;
+    double now = glfwGetTime();
+    for (size_t i = 0; i < animal_count; ++i) {
+        if (!animals[i].tx.txid[0] || animals[i].species) continue;
+        float pos[3];
+        animal_position(&animals[i], now, pos);
+        float dx = pos[0] - x, dy = pos[1] + 1 - y, dz = pos[2] - z;
+        float d = dx * vx + dy * vy + dz * vz;
+        if (d <= 0 || d > range || fabsf(dx - d * vx) > .65f ||
+            fabsf(dy - d * vy) > 1 || fabsf(dz - d * vz) > .65f) continue;
+        range = d;
+        target = &animals[i].tx;
+    }
+    return target;
 }
 
 unsigned int animals_target(float x, float y, float z, float vx, float vy, float vz, float *distance) {
@@ -205,6 +247,28 @@ static GLuint make_zombie_buffer(Monster monster, int pose) {
 #define PART(x, y, z, sx, sy, sz, material) \
     animal_part(data + parts++ * 360, x, y, z, sx, sy, sz, material)
     float stride = pose ? .15f : -.15f;
+    if (monster == SKITTER || monster == BAT) {
+        bool bat = monster == BAT;
+        float y = bat ? 1.35f + stride * .4f : .5f;
+        PART(0, y, 0, .68f, .54f, .85f, bat ? 42 : 47);
+        PART(0, y + .1f, -.5f, .5f, .45f, .38f, 47);
+        for (int s = -1; s <= 1; s += 2) {
+            PART(s * .13f, y + .14f, -.7f, .1f, .09f, .04f, bat ? 36 : 46);
+            if (bat) {
+                PART(s * .17f, y + .39f, -.5f, .13f, .23f, .15f, 42);
+                PART(s * .57f, y + stride, 0, .55f, .1f, .66f, 42);
+                PART(s * .98f, y + stride * 2, 0, .3f, .1f, .4f, 41);
+            } else {
+                for (int j = -1; j <= 1; ++j) {
+                    float z = j * .34f + s * stride;
+                    PART(s * .5f, .4f, z, .43f, .13f, .14f, 47);
+                    PART(s * .7f, .21f, z, .13f, .42f, .14f, 47);
+                }
+            }
+        }
+        zombie_parts[monster] = parts;
+        return gen_faces(10, parts * 6, data);
+    }
     bool heavy = monster == BRUTE || monster == GOLEM;
     bool royal = monster == REGENT;
     bool spirit = royal || monster == WRAITH;
@@ -360,7 +424,7 @@ void animals_render_names(Attrib *attrib, float *view, float x, float y, float z
             *bar = '\0';
         }
         int length = strlen(label);
-        int extra = !species && dx * dx + dy * dy + dz * dz <= 12 * 12 ? strlen(animals[i].details) : 0;
+        int extra = !species && dx * dx + dy * dy + dz * dz <= 12 * 12 ? strlen(animals[i].tx.details) : 0;
         if (faces + length + extra > capacity) {
             capacity = (faces + length + extra) * 2;
             float *grown = realloc(data, capacity * 30 * sizeof(*data));
@@ -373,7 +437,7 @@ void animals_render_names(Attrib *attrib, float *view, float x, float y, float z
             int column = detail ? j - length : j;
             make_character(vertices, (column - ((detail ? extra : length) - 1) * .5f) * glyph,
                 detail ? glyph * 2.5f : 0, glyph / 2, glyph,
-                detail ? animals[i].details[column] : label[column]);
+                detail ? animals[i].tx.details[column] : label[column]);
             for (int v = 0; v < 6; ++v) {
                 const float *vertex = vertices + v * 4;
                 float *out = data + faces * 30 + v * 5;

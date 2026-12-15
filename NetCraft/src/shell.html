@@ -18,6 +18,21 @@
       #loading-screen[hidden] { display: none !important; }
       #loading-progress { width: min(240px, 70vw); height: 6px; accent-color: #8ce2a8; }
       #loading-progress[hidden] { display: none; }
+      #mob-focus, #mob-inspector {
+        color: #edf9ef; background: #10231ff2; border: 1px solid #548871;
+        border-radius: 10px; padding: 12px; overflow-wrap: anywhere;
+      }
+      #mob-focus {
+        position: fixed; z-index: 21; top: 12px; left: 50%; transform: translateX(-50%);
+        width: min(540px, 78vw); cursor: pointer; white-space: pre-line; font: 13px/1.45 monospace;
+      }
+      #mob-inspector { width: min(720px, 88vw); max-height: 78vh; text-align: left; }
+      #mob-inspector::backdrop { background: #04110c99; }
+      #mob-inspector form { position: sticky; top: 0; background: #10231f; padding: 6px; }
+      #mob-inspector button { float: right; cursor: pointer; }
+      #mob-inspector strong, #mob-inspector summary { color: #8ce2a8; }
+      #mob-inspector summary { cursor: pointer; padding: 8px 0; }
+      #mob-inspector pre { white-space: pre-wrap; user-select: text; }
 
       .emscripten { padding-right: 0; margin-left: auto; margin-right: auto; display: block; }
       div.emscripten { text-align: center; }      
@@ -1273,6 +1288,12 @@
     
     <div class="emscripten_border">
       <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()"></canvas>
+      <button id="mob-focus" type="button" hidden></button>
+      <dialog id="mob-inspector" aria-label="Transaction inspector">
+        <form method="dialog"><button>Close</button><strong>Transaction inspector</strong></form>
+        <pre id="mob-summary"></pre>
+        <div id="mob-fields"></div>
+      </dialog>
       <details id="challenge-world-view" hidden open style="position:absolute;top:12px;right:12px;z-index:5;background:#152822;color:white;padding:6px;border-radius:8px">
         <summary>World view: Top perspective</summary>
         <svg viewBox="0 0 200 128" width="200" height="128" role="img" aria-label="Top-down Capture the Flag map. North is up.">
@@ -1878,6 +1899,63 @@
             call('touch_set_jump', [0]);
             call('touch_set_build', [0]);
           });
+        })();
+        (function() {
+          const focus = document.getElementById('mob-focus');
+          const dialog = document.getElementById('mob-inspector');
+          const summary = document.getElementById('mob-summary');
+          const fields = document.getElementById('mob-fields');
+          let selected = '';
+          let request;
+          Module.focusMob = function(txid, details) {
+            selected = txid;
+            focus.hidden = !txid;
+            const text = `${details}\nTxid: ${txid}\n[I] Inspect transaction`;
+            if (focus.textContent !== text) focus.textContent = text;
+          };
+          function section(title, data, open) {
+            const group = document.createElement('details');
+            const header = document.createElement('summary');
+            const body = document.createElement('pre');
+            header.textContent = title;
+            body.textContent = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+            group.open = open;
+            group.append(header, body);
+            fields.append(group);
+          }
+          async function load(txid, signal) {
+            try {
+              const response = await fetch('/api/netcraft/transaction/' + txid, { signal });
+              const data = await response.json();
+              if (signal.aborted) return;
+              if (!response.ok) throw new Error(data.detail || 'Transaction unavailable.');
+              const { vin, vout, hex, ...metadata } = data.transaction;
+              fields.replaceChildren();
+              summary.textContent += `\nTotal outputs (including change): ${data.totalBCH} BCH`;
+              if (data.category !== '-') summary.textContent += `\nMob category: ${data.category}`;
+              section('Transaction', metadata, true);
+              section(`Outputs (${vout.length})`, vout, true);
+              section(`Inputs (${vin.length})`, vin, false);
+              section('Raw transaction', hex, false);
+            } catch (error) {
+              if (!signal.aborted) fields.textContent = 'Cannot load details: ' + error.message;
+            }
+          }
+          Module.inspectMob = function() {
+            if (!selected || dialog.open) return false;
+            summary.textContent = focus.textContent.split('\n').slice(0, 2).join('\n');
+            fields.textContent = 'Loading transaction...';
+            dialog.showModal();
+            dialog.scrollTop = 0;
+            request = new AbortController();
+            load(selected, request.signal);
+            return true;
+          };
+          focus.addEventListener('click', Module.inspectMob);
+          dialog.addEventListener('close', () => request.abort());
+          for (const event of ['keydown', 'keypress', 'mousedown', 'mouseup', 'wheel', 'touchstart', 'touchmove']) {
+            dialog.addEventListener(event, e => e.stopPropagation());
+          }
         })();
     </script>
     {{{ SCRIPT }}}

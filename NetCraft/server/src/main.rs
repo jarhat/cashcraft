@@ -165,10 +165,11 @@ enum Species {
     Fox,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct TxDetails {
     bytes: u32,
     kind: &'static str,
+    outputs: Option<(u64, String)>,
 }
 
 type ChainFeed = BTreeMap<String, Option<TxDetails>>;
@@ -176,7 +177,11 @@ type ChainFeed = BTreeMap<String, Option<TxDetails>>;
 impl Animal {
     fn append_details(&self, feed: &ChainFeed, output: &mut String) {
         if let Some(Some(tx)) = feed.get(&self.txid) {
-            output.push_str(&format!("MT,{},{},{}\n", self.id, tx.bytes, tx.kind));
+            output.push_str(&format!("MT,{},{},{},{}", self.id, tx.bytes, tx.kind, self.txid));
+            if let Some((sats, category)) = &tx.outputs {
+                output.push_str(&format!(",{sats},{category}"));
+            }
+            output.push('\n');
         }
     }
 
@@ -280,7 +285,7 @@ fn read_mempool_response(response: impl Read) -> io::Result<ChainFeed> {
     let mut txids = ChainFeed::new();
     while body.limit() > 0 {
         line.clear();
-        body.by_ref().take(96).read_line(&mut line)?;
+        body.by_ref().take(168).read_line(&mut line)?;
         let mut fields = line.strip_suffix('\n').ok_or_else(invalid)?.split(',');
         let hash = fields.next().ok_or_else(invalid)?;
         if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -292,7 +297,21 @@ fn read_mempool_response(response: impl Read) -> io::Result<ChainFeed> {
                 let bytes = size.parse::<u32>().ok().filter(|n| (1..=1_000_000).contains(n)).ok_or_else(invalid)?;
                 let kind = ["unknown", "bch", "token", "nft"].into_iter()
                     .find(|k| *k == kind).ok_or_else(invalid)?;
-                Some(TxDetails { bytes, kind })
+                let outputs = match (fields.next(), fields.next()) {
+                    (None, None) => None,
+                    (Some(value), Some(category)) if kind != "unknown" => {
+                        let sats = value.parse::<u64>().ok()
+                            .filter(|n| *n <= 2_100_000_000_000_000).ok_or_else(invalid)?;
+                        if kind == "bch" {
+                            if category != "-" { return Err(invalid()); }
+                        } else if category.len() != 64 || !category.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(invalid());
+                        }
+                        Some((sats, category.to_ascii_lowercase()))
+                    }
+                    _ => return Err(invalid()),
+                };
+                Some(TxDetails { bytes, kind, outputs })
             }
             _ => return Err(invalid()),
         };
@@ -3453,7 +3472,9 @@ mod tests {
         let (server, first, second) = setup();
         {
             let mut state = server.state.lock().unwrap();
-            state.mempool.insert("a".repeat(64), Some(TxDetails { bytes: 715, kind: "nft" }));
+            state.mempool.insert("a".repeat(64), Some(TxDetails {
+                bytes: 715, kind: "nft", outputs: Some((123, "b".repeat(64))),
+            }));
             for player in state.players.values_mut() {
                 player.position = [0.0, 200.5, 0.0, 0.0, 0.0];
             }
@@ -3469,7 +3490,8 @@ mod tests {
         let one = String::from_utf8(first.try_recv().unwrap()).unwrap();
         let two = String::from_utf8(second.try_recv().unwrap()).unwrap();
         assert_eq!(one, two);
-        assert_eq!(one, "M,1,-8.00,179.50,-8.00,1,aaaaaa...aaaaaa,0,0,3\nMT,1,715,nft\n");
+        assert_eq!(one, format!("M,1,-8.00,179.50,-8.00,1,aaaaaa...aaaaaa,0,0,3\nMT,1,715,nft,{},123,{}\n",
+            "a".repeat(64), "b".repeat(64)));
     }
 
     #[test]
@@ -3908,8 +3930,11 @@ mod tests {
             let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             read_mempool_response(response.as_bytes())
         };
-        assert_eq!(read("1220,token\n").unwrap()[&txid], Some(TxDetails { bytes: 1220, kind: "token" }));
-        for bad in ["0,bch\n", "120,bad\n", "300,nft", "800,bch,extra\n"] {
+        assert_eq!(read("1220,token\n").unwrap()[&txid], Some(TxDetails { bytes: 1220, kind: "token", outputs: None }));
+        assert_eq!(read(&format!("1220,token,100000000,{txid}\n")).unwrap()[&txid],
+            Some(TxDetails { bytes: 1220, kind: "token", outputs: Some((100000000, txid.clone())) }));
+        for bad in ["0,bch\n", "120,bad\n", "300,nft", "800,bch,extra\n", "800,nft,1,-\n",
+                    "800,bch,2100000000000001,-\n", "800,unknown,0,-\n"] {
             assert!(read(bad).is_err());
         }
     }
