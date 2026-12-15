@@ -34,6 +34,25 @@ pub struct Recipe {
     count: u32,
 }
 
+// Keep row and column offsets separate so moving a shape cannot wrap a row.
+fn shape(grid: &[u8]) -> impl Iterator<Item = (usize, isize, u8)> + '_ {
+    let width = if grid.len() == 4 { 2 } else { 3 };
+    let first = grid.iter().position(|&id| id != 0).unwrap_or(0);
+    grid.iter().enumerate().filter(|(_, id)| **id != 0).map(move |(i, &id)| {
+        (i / width - first / width, (i % width) as isize - (first % width) as isize, id)
+    })
+}
+
+fn matching_recipe<'a>(book: &'a [Recipe], grid: &[u8]) -> Option<&'a Recipe> {
+    if !matches!(grid.len(), 4 | 9) {
+        return None;
+    }
+    let matches = |r: &&Recipe| shape(&r.grid).eq(shape(grid));
+    book.iter().find(|r| r.grid == grid)
+        .or_else(|| book.iter().filter(|r| r.grid.len() == grid.len()).find(matches))
+        .or_else(|| book.iter().filter(|r| r.grid.len() < grid.len()).find(matches))
+}
+
 pub fn recipes(text: &str) -> std::result::Result<Vec<Recipe>, String> {
     let mut book = Vec::new();
     for (index, line) in text.lines().enumerate() {
@@ -428,11 +447,11 @@ pub fn command(state: &mut State, id: u32, args: &[&str]) -> Result<()> {
                 .split(':')
                 .map(str::parse::<u8>)
                 .collect::<std::result::Result<Vec<_>, _>>();
-            if let Some(r) = grid
+            if let Some((r, size)) = grid
                 .ok()
-                .and_then(|g| state.recipes.iter().find(|r| r.grid == g))
+                .and_then(|g| matching_recipe(&state.recipes, &g).map(|r| (r, g.len())))
             {
-                let allowed = if r.grid.len() == 4 {
+                let allowed = if size == 4 {
                     coords.is_empty()
                 } else {
                     matches!(station(&tx, &next, coords)?, Some((_, BENCH)))
@@ -655,6 +674,18 @@ mod tests {
     }
 
     #[test]
+    fn recipes_slide_without_wrapping_rotating_or_changing_materials() {
+        let book = recipes(DEFAULT_RECIPES).unwrap();
+        let output = |grid: &[u8]| matching_recipe(&book, grid).map(|r| r.output);
+        assert_eq!(output(&[0, 0, 0, 5]), Some(8));
+        assert_eq!(output(&[0, 0, 0, 0, 0, 5, 0, 0, 7]), Some(4));
+        assert_eq!(output(&[0, 6, 6, 0]), None);
+        assert_eq!(output(&[7, 0, 5, 0]), None);
+        assert_eq!(output(&[5, 0, 7, 8]), None);
+        assert_eq!(output(&[5]), None);
+    }
+
+    #[test]
     fn shaped_recipes_require_materials_and_a_real_bench_and_tools_wear_only_on_bonus_drops() {
         assert!(recipes("0 0 0 0 : 8 : 4").is_err());
         assert!(recipes("5 0 0 0 : 8 : 4\n5 0 0 0 : 6 : 1").is_err());
@@ -669,6 +700,7 @@ mod tests {
         handle_command(&server, 1, &format!("G,{}", "c".repeat(64))).unwrap();
         let run = |cmd| handle_command(&server, 1, cmd).unwrap();
         run("SV,craft,0:0:0:5");
+        assert_eq!(server.state.lock().unwrap().players[&1].inventory[8], 4);
         run("SV,craft,5:0:0:0");
         run("SV,craft,8:8:8:8");
         run("SV,craft,5:0:0:0");

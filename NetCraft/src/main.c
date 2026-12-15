@@ -2451,8 +2451,8 @@ void render_cover(Attrib *attrib, Player *player) {
 
 static GLuint crosshair_buffer;
 static int crosshair_width, crosshair_height, crosshair_scale;
-static GLuint pickaxe_buffers[3];
-static int pickaxe_counts[3];
+static GLuint pickaxe_buffers[5];
+static int pickaxe_counts[5];
 static GLuint heart_buffers[2];
 static int heart_counts[2];
 
@@ -2496,13 +2496,14 @@ static void end_hud_sprites(Attrib *attrib) {
 }
 
 static void render_pickaxe(Attrib *attrib) {
-    if (mining_tool() != TOOL_PICKAXE) return;
-    int mina = g->admin_tools ? 2 : mining_has_pickaxe() ? 1 : 0;
-    if (!pickaxe_buffers[mina]) {
+    int tool = mining_tool() == TOOL_BOW ? 3 : mining_tool() == TOOL_GATLING ? 4 :
+        g->admin_tools ? 2 : mining_has_pickaxe() ? 1 : 0;
+    if (!pickaxe_buffers[tool]) {
         float vertices[PICKAXE_MAX_VERTICES * PICKAXE_VERTEX_COMPONENTS];
-        pickaxe_counts[mina] = mina == 2 ? admin_axe_vertices(vertices) : pickaxe_vertices(vertices, mina);
-        pickaxe_buffers[mina] = gen_buffer(
-            pickaxe_counts[mina] * PICKAXE_VERTEX_COMPONENTS * sizeof(float), vertices);
+        pickaxe_counts[tool] = tool >= 3 ? arcade_tool_vertices(vertices, tool == 4) :
+            tool == 2 ? admin_axe_vertices(vertices) : pickaxe_vertices(vertices, tool == 1);
+        pickaxe_buffers[tool] = gen_buffer(
+            pickaxe_counts[tool] * PICKAXE_VERTEX_COMPONENTS * sizeof(float), vertices);
     }
 
     bool mining = mining_is_swinging();
@@ -2510,7 +2511,14 @@ static void render_pickaxe(Attrib *attrib) {
     mining = mining && (g->mode != MODE_ONLINE || online_ready);
 #endif
     PickaxePose pose = pickaxe_pose(g->width, g->height, mining, mining_swing_elapsed());
-    draw_hud_sprite(attrib, pickaxe_buffers[mina], pickaxe_counts[mina],
+    if (tool >= 3) {
+        pose.angle = 0;
+        double elapsed = mining_swing_elapsed();
+        if (mining && elapsed >= 0 && elapsed < .16) {
+            pose.y -= pose.size * .07f * sinf(elapsed * 19.635f);
+        }
+    }
+    draw_hud_sprite(attrib, pickaxe_buffers[tool], pickaxe_counts[tool],
         pose.x, pose.y, pose.size, pose.angle);
 }
 
@@ -3342,7 +3350,13 @@ EMSCRIPTEN_KEEPALIVE int netcraft_belt_item(int slot) {
 static void release_game_controls(void) {
     mining_stop();
     building_stop();
+    EM_ASM(Module.rememberGameFocus(););
     glfwSetInputMode(g->window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+}
+
+EMSCRIPTEN_KEEPALIVE void netcraft_resume_game(void) {
+    g->just_clicked = true;
+    glfwSetInputMode(g->window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 }
 
 static bool open_bag(bool station_only) {
@@ -3353,7 +3367,8 @@ static bool open_bag(bool station_only) {
     bool station = (target == Item_CHEST || target == Item_WORKBENCH) &&
         hypotf(hypotf(x - s->x, z - s->z), y - s->y) <= 6;
     if (station_only && !station) return false;
-    release_game_controls();
+    if (!EM_ASM_INT(return Module.survivalOpen();)) release_game_controls();
+    client_position(s->x, s->y, s->z, s->rx, s->ry, g->flying);
     EM_ASM(Module.openSurvival(););
     if (station) {
         char message[64];
@@ -3416,7 +3431,7 @@ void on_ranged_action(ActionTool tool) {
     State *s = &g->players->state;
     client_position(s->x, s->y, s->z, s->rx, s->ry, g->flying);
     client_send(tool == TOOL_BOW ? "RA,bow\n" : "RA,gatling\n");
-    EM_ASM(Module.flashActionTool(););
+    EM_ASM(Module.flashActionTool($0);, tool);
 #endif
 }
 
@@ -3477,7 +3492,7 @@ void on_mine() {
     int hx, hy, hz, face;
     int hw = get_targeted_block(&hx, &hy, &hz, &face);
     if (hw && hy > DEEP_BEDROCK_Y && hy <= WORLD_MAX_Y && is_destructable(hw)) {
-        if (g->admin_tools && g->mode == MODE_ONLINE) {
+        if (g->admin_tools && mining_tool() == TOOL_PICKAXE && g->mode == MODE_ONLINE) {
             State *s = &g->players->state;
             client_position(s->x, s->y, s->z, s->rx, s->ry, g->flying);
             char message[64];
@@ -3860,15 +3875,13 @@ void on_mouse_button(GLFWwindow *window, int button, int action, int mods) {
         }
     }
     if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+#ifdef __EMSCRIPTEN__
+        if (!control && !(mods & GLFW_MOD_SHIFT) && !g->crouching && open_bag(true)) return;
+#endif
         if (exclusive) {
             if (control) {
                 on_light();
             }
-#ifdef __EMSCRIPTEN__
-            else if (!(mods & GLFW_MOD_SHIFT) && !g->crouching && open_bag(true)) {
-                return;
-            }
-#endif
             else {
                 building_start();
             }
@@ -5108,7 +5121,7 @@ void main_shutdown() {
         del_buffer(crosshair_buffer);
         crosshair_buffer = 0;
     }
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 5; i++) {
         if (pickaxe_buffers[i]) {
             del_buffer(pickaxe_buffers[i]);
             pickaxe_buffers[i] = 0;

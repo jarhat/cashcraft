@@ -22,6 +22,11 @@ static const float *pixel_at(float *vertices, int count, int x, int y) {
 int main(void) {
     float standard[PICKAXE_MAX_VERTICES * PICKAXE_VERTEX_COMPONENTS];
     float mina[PICKAXE_MAX_VERTICES * PICKAXE_VERTEX_COMPONENTS];
+    int bow = arcade_tool_vertices(standard, false);
+    int rapid = arcade_tool_vertices(mina, true);
+    assert(bow > 0 && bow <= PICKAXE_MAX_VERTICES && bow % 6 == 0);
+    assert(rapid > bow && rapid <= PICKAXE_MAX_VERTICES && rapid % 6 == 0);
+    assert(pixel_at(standard, bow, 3, 28) && !pixel_at(mina, rapid, 3, 28));
     int count = pickaxe_vertices(standard, false);
     assert(count > 0 && count <= PICKAXE_MAX_VERTICES && count % 6 == 0);
     assert(pickaxe_vertices(mina, true) == count);
