@@ -328,8 +328,10 @@ impl Challenges {
         }
     }
 
-    pub(super) fn set_tip(&mut self, hash: String) {
+    pub(super) fn set_tip(&mut self, hash: String) -> bool {
+        let changed = self.tip.as_ref().is_some_and(|(previous, _)| *previous != hash);
         self.tip = Some((hash, world_time()));
+        changed
     }
 
     pub(super) fn tick(&mut self, players: &HashMap<u32, Player>) {

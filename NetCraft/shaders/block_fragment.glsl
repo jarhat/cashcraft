@@ -8,6 +8,7 @@ uniform sampler2D sky_sampler;
 uniform float timer;
 uniform float daylight;
 uniform float flow_time;
+uniform vec2 weather;
 uniform int ortho;
 
 varying vec2 fragment_uv;
@@ -46,17 +47,22 @@ void main() {
     }
     float df = cloud ? 1.0 - diffuse * 0.2 : diffuse;
     float ao = cloud ? 1.0 - (1.0 - fragment_ao) * 0.2 : fragment_ao;
-    float glow = fragment_light + ((flowing && lava) ? 0.65 : 0.0);
+    float glow = min(1.0, fragment_light + ((flowing && lava) ? 0.65 : 0.0));
     ao = min(1.0, ao + glow);
     df = min(1.0, df + glow);
     float value = min(1.0, daylight + glow);
     vec3 light_color = vec3(value * 0.3 + 0.2);
     vec3 ambient = vec3(value * 0.3 + 0.2);
     vec3 light = ambient + light_color * df;
+    light *= mix(vec3(1.0), vec3(1.15, 0.94, 0.72), glow);
+    if (cloud) light *= mix(vec3(1.0), vec3(0.48, 0.56, 0.68), weather.x);
+    light += weather.y * (1.0 - weather.y) * vec3(0.44, 0.86, 0.43);
     vec3 lit_color = color * light * ao;
     float luminance = dot(lit_color, vec3(0.2126, 0.7152, 0.0722));
     color = clamp(mix(vec3(luminance), lit_color, 1.08), vec3(0.0), vec3(1.0));
     vec3 sky_color = vec3(texture2D(sky_sampler, vec2(timer, fog_height)));
+    sky_color *= mix(vec3(1.0), vec3(0.48, 0.56, 0.68), weather.x);
+    sky_color *= 0.1 + 0.9 * smoothstep(-10.0, 0.0, flow_position.y);
     color = mix(color, sky_color, fog_factor);
     gl_FragColor = vec4(color, 1.0);
 }

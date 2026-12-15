@@ -69,6 +69,7 @@ typedef enum {
     Item_WATER = 12,
     Item_LAVA = 13,
     Item_BEDROCK = 65,
+    Item_WORKBENCH = 53,
     Item_MINA_ORE = 83,
     Item_REDSTONE_ORE = 49,
     Item_GOLD_ORE = 70,

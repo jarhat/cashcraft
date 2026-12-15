@@ -293,6 +293,7 @@ test('refresh renders the new balance before announcing the reward', async () =>
     addresses: [], utxos: [], balanceSatoshis: null, emptyBalanceNotified: false,
     deriveScanAddresses: () => [], scanWallet: async () => scanned,
     renderBalances: () => calls.push('balance'),
+    updateGameCosmetics() {},
     loadRewardCategory: async () => {},
     notifyTokenReceipts: () => calls.push('notification'),
     updateGameRewardAddress() {}, registeredRewardAddress: null,

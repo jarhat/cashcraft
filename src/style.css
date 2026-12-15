@@ -3328,6 +3328,9 @@ html[data-theme="voxel"] .game-panel > .game-auto-open {
 .game-guide-body > .browser-wallet-actions { flex: none; }
 .game-guide-copy { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-color: #43d98e #183529; padding: 0 8px 0 2px; }
 .game-guide-copy:focus-visible { outline-offset: -2px; }
+#game-cosmetics { padding: 8px; background: #183529; border: 1px solid #548871; border-radius: 4px; }
+#game-cosmetics summary { cursor: pointer; font-weight: 700; color: #8ce2a8; }
+#game-cosmetics select { display: block; width: 100%; margin: 4px 0 10px; padding: 6px; color: inherit; background: #10251e; }
 #game-guide-wallet { width: auto; min-height: 44px; padding: 8px 14px; }
 
 .craft-recipe-art { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 10px 0; }

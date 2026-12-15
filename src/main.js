@@ -12,6 +12,7 @@ import { setupMarketTicker } from './market-ticker.js';
 import { setupChainTicker } from './chain-ticker.js';
 import { setupWikiGlossary } from './wiki-glossary.js';
 import { setupGames } from './games.js';
+import { setupGameCosmetics } from './game-cosmetics.js';
 import { setupGameInvite, loadDonation } from './game-invite.js';
 import { groupMinaReceipts } from './reward-receipts.js';
 import { setupBrowserWallet } from './browser-wallet-ui.js';
@@ -1427,6 +1428,7 @@ async function refreshBalances({ quiet = false } = {}) {
     addresses = scanned.addresses;
     utxos = scanned.utxos;
     balanceSatoshis = utxos.reduce((sum, utxo) => sum + BigInt(utxo.satoshis), 0n);
+    updateGameCosmetics();
     renderBalances(utxos, scanned.prefetchedLogos);
     let receiptError;
     try {
@@ -2113,8 +2115,14 @@ refreshBrowserWalletUI = setupBrowserWallet($, {
   canConnect: () => !walletReady && !pairingInProgress && !walletTransitioning,
   onConnect: connectBrowserWallet,
 });
+const updateGameCosmetics = setupGameCosmetics($, () => {
+  if (!walletReady) return null;
+  const owner = addressFor(0, 0);
+  return { owner, utxos: addresses[0]?.tokenAddress === owner ? utxos : [] };
+});
 updateGameRewardAddress = setupGames($, {
   translate,
+  updateCosmetics: updateGameCosmetics,
   getRewardAddress: () => walletReady ? registeredRewardAddress : null,
   isWalletConnected: () => walletReady,
   getMinaBalance: () => walletReady ? minaBalance : 0n,

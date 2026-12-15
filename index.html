@@ -693,6 +693,14 @@
             <button id="game-guide-done" class="small-button" type="button">Play</button>
           </div>
           <div class="game-guide-copy" tabindex="0">
+            <details id="game-cosmetics" hidden>
+              <summary>Cosmetic crafting</summary>
+              <p>Each CashToken category dyes a tunic. NFTs add gem crowns. Only you see these styles; nothing is spent.</p>
+              <label>Category outfit<select id="cosmetic-outfit"></select></label>
+              <label>NFT headgear<select id="cosmetic-crown"></select></label>
+              <button class="small-button" type="button" id="cosmetic-craft">Craft &amp; equip</button>
+              <p id="cosmetic-status" role="status"></p>
+            </details>
             <p>Explore and mine 10 naturally generated green MINA ore blocks online to earn 1 MINA. Connect a wallet to receive it.</p>
             <p>Set up a token-aware wallet to receive your earned MINA. Your mining progress and unclaimed rewards stay with this browser. A new wallet is also queued 1 welcome MINA. Rewards depend on the payout service.</p>
             <p>Clearing this browser's site data will lose access to unclaimed rewards.</p>

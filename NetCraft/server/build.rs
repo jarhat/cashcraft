@@ -14,6 +14,12 @@ fn main() {
     }
     build.flag_if_supported("-std=c99").compile("terrain");
     cc::Build::new()
+        .define("MINIZ_NO_ARCHIVE_APIS", None)
+        .define("MINIZ_NO_STDIO", None)
+        .file("../deps/miniz/miniz.c")
+        .compile("miniz");
+    println!("cargo:rerun-if-changed=../deps/miniz");
+    cc::Build::new()
         .define("GLFW_INCLUDE_NONE", None)
         .files(["../src/item.c", "../src/gamemode.c"])
         .compile("blocks");

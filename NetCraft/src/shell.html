@@ -18,21 +18,52 @@
       #loading-screen[hidden] { display: none !important; }
       #loading-progress { width: min(240px, 70vw); height: 6px; accent-color: #8ce2a8; }
       #loading-progress[hidden] { display: none; }
+      #survival-open, #survival button, #survival select {
+        min-height: 40px; padding: 6px 10px; border: 1px solid #568471; border-radius: 7px;
+        color: #f0fff6; background: #1b3b36; font: inherit; cursor: pointer; touch-action: manipulation;
+      }
+      #survival-open { position: fixed; top: 76px; right: max(8px, env(safe-area-inset-right));
+        z-index: 21; font-size: 14px; }
+      #survival { color: #eaf8ef; background: #10231ff7; border: 1px solid #548871; border-radius: 12px;
+        width: min(680px, 88vw); max-height: 80vh; padding: 0 14px 14px; font: 14px/1.4 system-ui, sans-serif; }
+      #survival::backdrop { background: #04110c99; }
+      #survival header { position: sticky; top: 0; background: #10231f; padding: 10px 0; z-index: 1; }
+      #survival header, #survival .sv-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      #survival header strong, #survival .sv-row span { flex: 1; }
+      #survival h3, #survival strong { color: #93eeb5; margin: 12px 0 6px; }
+      #survival .sv-row { padding: 4px 0; border-bottom: 1px solid #28443a; }
+      #survival button:hover, #survival-open:hover, #survival button:focus-visible { border-color: #93eeb5; background: #27554c; }
+      #survival button:disabled { opacity: .6; cursor: not-allowed; }
+      #survival .sv-grid { display: grid; gap: 5px; margin: 8px 0; }
+      #survival select { width: 100%; min-width: 0; padding: 3px; }
+      #sv-status { color: #ffe2a1; flex-basis: 100%; }
+      #sv-status:empty { display: none; }
       #mob-focus, #mob-inspector {
         color: #edf9ef; background: #10231ff2; border: 1px solid #548871;
         border-radius: 10px; padding: 12px; overflow-wrap: anywhere;
       }
       #mob-focus {
-        position: fixed; z-index: 21; top: 12px; left: 50%; transform: translateX(-50%);
-        width: min(540px, 78vw); cursor: pointer; white-space: pre-line; font: 13px/1.45 monospace;
+        position: fixed; z-index: 21; top: 66px; left: 50%; transform: translateX(-50%);
+        width: min(540px, 100vw - 160px); cursor: pointer; white-space: pre-line; font: 13px/1.45 monospace;
       }
       #mob-inspector { width: min(720px, 88vw); max-height: 78vh; text-align: left; }
       #mob-inspector::backdrop { background: #04110c99; }
       #mob-inspector form { position: sticky; top: 0; background: #10231f; padding: 6px; }
-      #mob-inspector button { float: right; cursor: pointer; }
+      #mob-inspector button { float: right; margin-left: 8px; cursor: pointer; }
+      #mob-inspector form { display: flow-root; }
+      #mob-summary { line-height: 1.5; }
+      @media (max-height: 420px) {
+        #mob-focus { padding: 4px; font-size: 11px; line-height: 1.1; }
+      }
       #mob-inspector strong, #mob-inspector summary { color: #8ce2a8; }
       #mob-inspector summary { cursor: pointer; padding: 8px 0; }
       #mob-inspector pre { white-space: pre-wrap; user-select: text; }
+      #appearance-hud {
+        position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 18;
+        width: clamp(36px, 8vh, 58px); padding: 4px; border: 1px solid #548871;
+        border-radius: 8px; background: #10231fcd; pointer-events: none;
+      }
+      #appearance-hud svg { display: block; width: 100%; }
 
       .emscripten { padding-right: 0; margin-left: auto; margin-right: auto; display: block; }
       div.emscripten { text-align: center; }      
@@ -147,6 +178,7 @@
       #mobile-mine:active { transform: scale(.92) rotate(-8deg); }
       #mobile-build { right: 130px; bottom: 20px; }
       #mobile-jump { right: 22px; bottom: 134px; }
+      #mobile-book { top: 12px; left: calc(50% + 38px); width: 48px; height: 48px; }
       .mobile-controls svg, #sound-toggle svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
       #mobile-mine img, #mobile-build img { width: 44px; height: 44px; image-rendering: pixelated; pointer-events: none; }
       #mobile-mine img { width: 60px; height: 60px; filter: drop-shadow(0 2px 2px #0008); }
@@ -1290,7 +1322,7 @@
       <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()"></canvas>
       <button id="mob-focus" type="button" hidden></button>
       <dialog id="mob-inspector" aria-label="Transaction inspector">
-        <form method="dialog"><button>Close</button><strong>Transaction inspector</strong></form>
+        <form method="dialog"><button>Close</button><button id="mob-book" type="button">Bestiary [K]</button><strong id="mob-title">Transaction inspector</strong></form>
         <pre id="mob-summary"></pre>
         <div id="mob-fields"></div>
       </dialog>
@@ -1321,6 +1353,28 @@
     </div>
     <div id="connection-status" role="status" hidden></div>
     <div id="game-error" role="alert" hidden></div>
+    <div id="appearance-hud" role="img" aria-label="Equipped cosmetic outfit" hidden>
+      <svg viewBox="0 0 20 22" shape-rendering="crispEdges" aria-hidden="true">
+        <path fill="#bc8052" d="M5 4h10v8H5zM1 16h18v4H1z"/>
+        <path fill="#412e27" d="M5 4h10v2H5zM7 8h2v2H7zM11 8h2v2h-2z"/>
+        <path id="appearance-outfit" d="M4 12h12v2h3v3h-4v5H5v-5H1v-3h3z"/>
+        <path id="appearance-trim" fill="#fff" opacity=".8"/>
+        <g id="appearance-crown">
+          <path fill="#ffd267" d="M4 1h2v2h2V1h4v2h2V1h2v5H4z"/>
+          <path id="appearance-gem" d="M8 2h4v3H8z"/>
+        </g>
+      </svg>
+    </div>
+    <button id="survival-open" type="button" hidden>Bag · B</button>
+    <dialog id="survival" aria-label="Survival inventory">
+      <header>
+        <strong>Survival</strong>
+        <button id="sv-refresh" type="button">Refresh</button>
+        <button id="sv-close" type="button">Close</button>
+        <div id="sv-status" role="status"></div>
+      </header>
+      <div id="sv-body"></div>
+    </dialog>
     <button id="sound-toggle" type="button" aria-pressed="true" aria-label="Sound enabled" title="Sound enabled">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="sound-waves" d="M16 9a5 5 0 0 1 0 6m2-8a7.25 7.25 0 0 1 0 10"/><path class="sound-muted" d="m16 10 4 4m0-4-4 4"/></svg>
     </button>
@@ -1329,6 +1383,7 @@
       <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
     </div>
     <div class="mobile-controls" aria-label="Touch controls">
+      <button id="mobile-book" type="button" aria-label="Bestiary" title="Bestiary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14M5 9h4m-4 4h4m6-4h4m-4 4h4"/></svg></button>
       <div id="tutorial-look" class="tutorial-look" aria-hidden="true"></div>
       <div id="block-scroll-strip" class="block-scroll-strip" aria-label="Drag up or down to change block"></div>
       <div id="mobile-stick" class="mobile-stick" aria-label="Move"><svg class="mobile-stick-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><div id="mobile-stick-knob" class="mobile-stick-knob"></div><span id="tutorial-move" class="tutorial-move" aria-hidden="true"></span></div>
@@ -1343,6 +1398,10 @@
       var spinnerElement = document.getElementById('spinner');
 
       var Module = {
+        locateFile: function(path, prefix) {
+          const version = '__NETCRAFT_ASSETS__';
+          return prefix + path + (version.startsWith('_') ? '' : '?v=' + version);
+        },
         preRun: [],
         postRun: [],
         websocket: {},
@@ -1444,6 +1503,174 @@
         }
       };
       (function() {
+        const dialog = document.getElementById('survival');
+        const openButton = document.getElementById('survival-open');
+        const body = document.getElementById('sv-body');
+        const status = document.getElementById('sv-status');
+        const names = new Map([[0, 'Empty'], [240, 'Stone pick'], [241, 'Stone axe']]);
+        const recipes = [];
+        let carried = {}, pack = {}, chest = {}, tools = [], equipped = 0;
+        let station = 0, coords = '', home = '', here = '', grid = [0, 0, 0, 0], amount = 1;
+        function command(text) {
+          status.textContent = '';
+          Module.ccall('netcraft_survival', null, ['string'], [text]);
+        }
+        function label(id) {
+          if (!names.has(id)) names.set(id, Module.ccall('netcraft_item_name', 'string', ['number'], [id]));
+          return names.get(id);
+        }
+        function stacks(field) {
+          return field ? Object.fromEntries(field.split(';').map(pair => pair.split(':').map(Number))) : {};
+        }
+        function add(parent, tag, text, className) {
+          const el = document.createElement(tag);
+          if (text) el.textContent = text;
+          if (className) el.className = className;
+          parent.append(el);
+          return el;
+        }
+        function button(parent, text, handler) {
+          const el = add(parent, 'button', text);
+          el.type = 'button';
+          el.addEventListener('click', handler);
+          return el;
+        }
+        function list(title, items, action, limit) {
+          const entries = Object.entries(items);
+          add(body, 'h3', title + (limit ? ` · ${entries.length}/${limit}` : ''));
+          if (!entries.length) add(body, 'div', 'Empty');
+          for (const [id, n] of entries) {
+            const row = add(body, 'div', '', 'sv-row');
+            add(row, 'span', `${label(+id)} × ${n}`);
+            function move(op, target) {
+              const room = target ? 64 - (target[id] || 0) : n;
+              const qty = Math.min(n, room, amount);
+              if (qty <= 0) { status.textContent = 'Stack full.'; return; }
+              command(`${op},${id},${qty}` + (op === 'put' || op === 'take' ? ',' + coords : ''));
+            }
+            if (action === 'pack') {
+              button(row, 'Select', () => { command('select,' + id); dialog.close(); });
+              button(row, 'Pack', () => move('pack', pack));
+              if (station === 14) button(row, 'Store', () => move('put', chest));
+            } else {
+              button(row, action === 'take' ? 'Take' : 'Unpack', () => move(action));
+            }
+          }
+        }
+        function crafting() {
+          add(body, 'h3', grid.length === 4 ? 'Hand crafting · 2×2' : 'Workbench · 3×3');
+          const row = add(body, 'div', '', 'sv-row');
+          if (station === 53) {
+            button(row, grid.length === 4 ? 'Workbench' : 'Hand crafting', () => {
+              grid = Array(grid.length === 4 ? 9 : 4).fill(0);
+              render();
+            });
+          }
+          const book = recipes.filter(r => r.cells.length === grid.length);
+          const choose = add(row, 'select');
+          choose.setAttribute('aria-label', 'Fill from recipe');
+          add(choose, 'option', 'Fill from recipe…');
+          for (const r of book) add(choose, 'option', `${label(r.output)} × ${r.count}`);
+          choose.onchange = () => {
+            if (!choose.selectedIndex) return;
+            grid = book[choose.selectedIndex - 1].cells.slice();
+            render();
+          };
+          const area = add(body, 'div', '', 'sv-grid');
+          area.style.gridTemplateColumns = `repeat(${Math.sqrt(grid.length)}, minmax(0,1fr))`;
+          const ingredients = new Set([0, ...Object.keys(carried).map(Number), ...grid]);
+          for (const [i, cell] of grid.entries()) {
+            const select = add(area, 'select');
+            select.setAttribute('aria-label', `Ingredient ${i + 1}`);
+            for (const id of ingredients) {
+              const option = add(select, 'option', label(id));
+              option.value = id;
+              option.selected = id === cell;
+            }
+            select.onchange = () => { grid[i] = +select.value; render(); };
+          }
+          const match = book.find(r => r.cells.join(':') === grid.join(':'));
+          const missing = [];
+          for (const id of new Set(grid)) {
+            const deficit = grid.filter(v => v === id).length - (carried[id] || 0);
+            if (id && deficit > 0) missing.push(`${deficit} ${label(id)}`);
+          }
+          if (missing.length) add(body, 'p', 'Need: ' + missing.join(', '));
+          const craft = button(body, match ? `Craft ${label(match.output)} × ${match.count}` : 'No matching recipe',
+            () => command('craft,' + grid.join(':') + (grid.length === 9 ? ',' + coords : '')));
+          craft.disabled = !match || !!missing.length;
+        }
+        function render() {
+          if (!dialog.open) return;
+          body.replaceChildren();
+          add(body, 'div', `Here: ${here || '…'} · Home: ${home || 'not marked'}`);
+          if (station === 53) button(body, 'Mark this workbench as home', () => command('home,' + coords));
+          else if (station !== 14) add(body, 'p', 'Aim at a chest or workbench within 6 blocks, then open Bag.');
+          crafting();
+          add(body, 'h3', 'Tools · bonus natural drops');
+          if (tools.every(n => n < 0)) add(body, 'div', 'Craft a stone pick or axe at a workbench.');
+          tools.forEach((n, i) => {
+            if (n < 0) return;
+            const id = 240 + i;
+            const row = add(body, 'div', '', 'sv-row');
+            add(row, 'span', `${label(id)} · ${n ? n + '/64' : 'Broken'}`);
+            button(row, equipped === id ? 'Unequip' : 'Equip',
+              () => command('equip,' + (equipped === id ? 0 : id))).disabled = !n;
+            if (n < 64) button(row, 'Repair · 2 stone + plank', () => command('repair,' + id));
+          });
+          add(body, 'p', 'Death loses carried items. Packed stacks and tools are safe. Chests are public.');
+          button(body, `Move: ${amount === 1 ? 'one' : 'stack'} ⇄`, () => { amount = amount === 1 ? 64 : 1; render(); });
+          if (station === 14) list('Shared chest', chest, 'take', 32);
+          list('Carried', carried, 'pack');
+          list('Backpack', pack, 'unpack', 16);
+        }
+        Module.openSurvival = function() {
+          if (!dialog.open) {
+            dialog.showModal();
+            dialog.scrollTop = 0;
+          }
+          status.textContent = 'Checking nearby station…';
+        };
+        Module.survivalPacket = function(packet) {
+          const [type, a, b, c, d, e] = packet.split(',');
+          switch (type) {
+            case 'reset':
+              openButton.hidden = true;
+              if (dialog.open) dialog.close();
+              body.replaceChildren();
+              station = 0;
+              grid = [0, 0, 0, 0];
+              return;
+            case 'book': recipes.length = 0; return;
+            case 'recipe': recipes.push({ cells: a.split(':').map(Number), output: +b, count: +c }); return;
+            case 'home': home = a; here = b; return;
+            case 'station':
+              if (station !== +a) grid = Array(+a === 53 ? 9 : 4).fill(0);
+              station = +a;
+              coords = [b, c, d].join(',');
+              chest = stacks(e);
+              status.textContent = '';
+              return;
+            case 'items':
+              carried = stacks(a); pack = stacks(b); tools = [+c, +d]; equipped = +e;
+              openButton.hidden = false;
+              render();
+              return;
+            case 'error': status.textContent = a;
+          }
+        };
+        openButton.addEventListener('click', () => command('open'));
+        document.getElementById('sv-refresh').addEventListener('click', () => command('open'));
+        document.getElementById('sv-close').addEventListener('click', () => dialog.close());
+        dialog.addEventListener('keydown', e => {
+          e.stopPropagation();
+          if (e.key === 'b' || e.key === 'B') dialog.close();
+        });
+        for (const type of ['keypress', 'mousedown', 'mouseup', 'wheel', 'touchstart', 'touchmove']) {
+          dialog.addEventListener(type, e => e.stopPropagation());
+        }
+      })();
+      (function() {
         var pending;
         var pendingPickaxe;
         var pendingConnected;
@@ -1526,6 +1753,22 @@
         };
         window.addEventListener('message', function(event) {
           if (event.source !== window.parent || !event.data) return;
+          if (event.data.type === 'netcraft-bestiary' && event.origin === location.origin) {
+            Module.restoreBestiary(event.data.entries);
+            return;
+          }
+          if (event.data.type === 'netcraft-appearance' && event.origin === location.origin) {
+            const { outfit, crown, chevron } = event.data;
+            const dyes = ['#3bc88a', '#ff745b', '#ffb52e', '#419aff', '#a177ff', '#ff70a1'];
+            const color = index => Number.isInteger(index) ? dyes[index] : null;
+            document.getElementById('appearance-hud').hidden = !color(outfit) && !color(crown);
+            document.getElementById('appearance-outfit').setAttribute('fill', color(outfit) || '#718287');
+            document.getElementById('appearance-trim').setAttribute('d', !color(outfit) ? '' :
+              chevron === true ? 'M5 13l5 4 5-4v3l-5 4-5-4z' : 'M5 19l9-7h2v2L6 22H5z');
+            document.getElementById('appearance-crown').setAttribute('visibility', color(crown) ? 'visible' : 'hidden');
+            document.getElementById('appearance-gem').setAttribute('fill', color(crown) || 'none');
+            return;
+          }
           if (event.data.type === 'netcraft-challenge-command' && event.origin === location.origin &&
               typeof event.data.command === 'string' && /^[a-z0-9,-]{1,128}$/.test(event.data.command)) {
             if (ready) Module.ccall('netcraft_challenge_command', null, ['string'], [event.data.command]);
@@ -1905,12 +2148,46 @@
           const dialog = document.getElementById('mob-inspector');
           const summary = document.getElementById('mob-summary');
           const fields = document.getElementById('mob-fields');
+          const book = document.getElementById('mob-book');
+          const title = document.getElementById('mob-title');
+          const storageKey = 'cashcraft.bestiary.v1';
+          const discoveries = new Map();
+          Module.restoreBestiary = function(saved) {
+            if (Array.isArray(saved)) {
+              for (const entry of saved.slice(0, 36)) {
+                if (Array.isArray(entry) && entry.length === 2 &&
+                    entry.every(s => typeof s === 'string' && s.length < 256)) discoveries.set(...entry);
+              }
+            }
+          };
+          const embedded = typeof window !== 'undefined' && window.parent && window.parent !== window;
+          if (!embedded) {
+            try {
+              Module.restoreBestiary(JSON.parse(localStorage.getItem(storageKey)));
+            } catch (error) {
+              console.warn('Cannot restore bestiary:', error.message);
+            }
+          }
           let selected = '';
+          let profile = '';
           let request;
-          Module.focusMob = function(txid, details) {
+          Module.focusMob = function(txid, details, traits = '', seen = 0) {
             selected = txid;
             focus.hidden = !txid;
-            const text = `${details}\nTxid: ${txid}\n[I] Inspect transaction`;
+            if (!txid) return;
+            const species = details.split(' | ')[0];
+            if (!discoveries.has(species) && !details.endsWith('Unknown')) {
+              discoveries.set(species, traits || details);
+              if (embedded) {
+                window.parent.postMessage({ type: 'netcraft-discovery', entry: [species, traits || details] }, '*');
+              } else {
+                try { localStorage.setItem(storageKey, JSON.stringify([...discoveries])); }
+                catch (error) { console.warn('Cannot save bestiary:', error.message); }
+              }
+            }
+            const age = seen ? ` · ${Math.max(0, Math.floor(Date.now() / 1000 - seen))}s in pool` : '';
+            profile = `${details}\nTxid: ${txid}${traits ? '\n' + traits : ''}`;
+            const text = `${details}${age}\nTxid: ${txid}\n[I] Inspect transaction · [K] Bestiary`;
             if (focus.textContent !== text) focus.textContent = text;
           };
           function section(title, data, open) {
@@ -1929,10 +2206,14 @@
               const data = await response.json();
               if (signal.aborted) return;
               if (!response.ok) throw new Error(data.detail || 'Transaction unavailable.');
-              const { vin, vout, hex, ...metadata } = data.transaction;
+              const { vin = [], vout, hex, ...metadata } = data.transaction;
               fields.replaceChildren();
               summary.textContent += `\nTotal outputs (including change): ${data.totalBCH} BCH`;
+              summary.textContent += `\nFee rate: ${data.feeRate == null ? 'unavailable' : data.feeRate + ' sat/B'}`;
+              summary.textContent += ` · Pool age: ${data.ageSeconds == null ? 'unavailable' : data.ageSeconds + 's'}`;
               if (data.category !== '-') summary.textContent += `\nMob category: ${data.category}`;
+              if (data.kind === 'nft') summary.textContent += `\nNFT commitment: ${data.commitment || '(empty)'}`;
+              if (data.categories?.length > 1) section('Hybrid categories', data.categories, true);
               section('Transaction', metadata, true);
               section(`Outputs (${vout.length})`, vout, true);
               section(`Inputs (${vin.length})`, vin, false);
@@ -1943,7 +2224,9 @@
           }
           Module.inspectMob = function() {
             if (!selected || dialog.open) return false;
-            summary.textContent = focus.textContent.split('\n').slice(0, 2).join('\n');
+            title.textContent = 'Transaction inspector';
+            book.hidden = false;
+            summary.textContent = profile;
             fields.textContent = 'Loading transaction...';
             dialog.showModal();
             dialog.scrollTop = 0;
@@ -1951,8 +2234,23 @@
             load(selected, request.signal);
             return true;
           };
+          Module.openBestiary = function() {
+            request?.abort();
+            book.hidden = true;
+            title.textContent = 'Creature bestiary';
+            summary.textContent = discoveries.size
+              ? `${discoveries.size} forms discovered · First sightings on this device`
+              : 'Aim at a decoded transaction creature to discover its nighttime form.';
+            fields.replaceChildren();
+            for (const [species, traits] of [...discoveries].sort()) section(species, traits, true);
+            if (!dialog.open) dialog.showModal();
+            dialog.scrollTop = 0;
+            return true;
+          };
+          book.addEventListener('click', Module.openBestiary);
+          document.getElementById('mobile-book').addEventListener('click', Module.openBestiary);
           focus.addEventListener('click', Module.inspectMob);
-          dialog.addEventListener('close', () => request.abort());
+          dialog.addEventListener('close', () => request?.abort());
           for (const event of ['keydown', 'keypress', 'mousedown', 'mouseup', 'wheel', 'touchstart', 'touchmove']) {
             dialog.addEventListener(event, e => e.stopPropagation());
           }

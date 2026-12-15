@@ -7,7 +7,8 @@ import { BrowserWallet } from '../src/browser-wallet.js';
 
 const guestId = 'a'.repeat(64);
 globalThis.window = { addEventListener() {} };
-globalThis.localStorage = { getItem: () => guestId };
+const bestiaryKey = 'cashcraft.bestiary.v1';
+globalThis.localStorage = { getItem: key => key === bestiaryKey ? null : guestId };
 
 test('game buttons minimize and restore without unloading the active game', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -178,7 +179,21 @@ test('game buttons minimize and restore without unloading the active game', asyn
   assert.equal($('game-dialog').hidden, true);
   $('game-restore').click();
   address = null;
+  let saved;
+  t.mock.method(localStorage, 'getItem', key => key === bestiaryKey ? saved ?? null : guestId);
+  localStorage.setItem = (key, value) => { assert.equal(key, bestiaryKey); saved = value; };
+  t.after(() => { delete localStorage.setItem; });
+  const entry = ['Drake', 'Orange Crest'];
+  const discovery = { source: gameWindow, origin: 'null', data: { type: 'netcraft-discovery', entry } };
+  await receiveGameEvent({ ...discovery, source: {} });
+  await receiveGameEvent({ ...discovery, origin: 'https://example.org' });
+  await receiveGameEvent({ ...discovery, data: { ...discovery.data, entry: ['Drake', 'x'.repeat(256)] } });
+  assert.equal(saved, undefined);
+  await receiveGameEvent(discovery);
+  assert.deepEqual(JSON.parse(saved), [entry]);
+  const beforeLoad = postedMessages.length;
   $('game-frame').listeners.load();
+  assert.deepEqual(postedMessages[beforeLoad], { type: 'netcraft-bestiary', entries: [entry] });
   $('game-guide-wallet').listeners.click();
   assert.equal(wallet, 1);
   address = 'bitcoincash:ztest';

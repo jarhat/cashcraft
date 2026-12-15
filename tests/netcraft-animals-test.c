@@ -47,5 +47,21 @@ int main(void) {
     now = 1;
     assert(!animals_target(0, 1.7f, 0, 0, 0, -1, &distance));
     animals_clear();
+    animals_update(7, 0, 0, -3, 0, "aaaaaa...aaaaaa", false, 0, 10);
+    animals_transaction("MT,7,1220,nft," TXID ",10000000000," CATEGORY ",6,7,2100,100,2,f0,drake,10,120,145,2");
+    tx = animals_inspect(0, 2.5f, 0, 0, 0, -1, 12);
+    assert(tx && tx->hybrid && strstr(tx->details, "Boss Hybrid Drake"));
+    assert(tx->scale == 145 && tx->max_health == 10 && tx->first_seen == 100 && tx->speed == 120);
+    assert(animals_target(.65f, 2.5f, 0, 0, 0, -1, &distance) == 7);
+    unsigned int color = tx->color;
+    animals_transaction("MT,7,1220,nft," TXID ",1," CATEGORY ",6,7,2100,100,2,f0,drake,99,120,145,2");
+    assert(tx->max_health == 10);
+    animals_transaction("MT,7,1220,nft," TXID ",1," CATEGORY ",1,2,-,0,1,f0,-,2,100,85,1");
+    assert(tx->color == color && !tx->hybrid && strstr(tx->details, "Bat"));
+    assert(!animals_target(.65f, 2.5f, 0, 0, 0, -1, &distance));
+    unsigned int marking = tx->marking;
+    animals_transaction("MT,7,1220,nft," TXID ",1," CATEGORY ",1,2,-,0,1,f1,-,2,100,85,1");
+    assert(tx->marking != marking && tx->color == color);
+    animals_clear();
     return 0;
 }

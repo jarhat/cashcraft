@@ -8,6 +8,7 @@ uniform vec3 camera;
 uniform float fog_distance;
 uniform int ortho;
 uniform vec2 cloud_offset;
+uniform float torch;
 
 attribute vec4 position;
 attribute vec3 normal;
@@ -35,7 +36,8 @@ void main() {
     fragment_uv = uv.xy;
     flow_position = vec3(mod(position.x, 64.0), position.y, position.z);
     horizontal_face = abs(normal.y);
-    fragment_ao = 0.3 + (1.0 - uv.z) * 0.7;
+    float depth = 1.0 - smoothstep(-10.0, 0.0, position.y);
+    fragment_ao = (0.3 + (1.0 - uv.z) * 0.7) * (1.0 - depth * 0.72);
     fragment_light = uv.w;
     diffuse = max(0.0, dot(normal, light_direction));
     if (bool(ortho)) {
@@ -44,6 +46,8 @@ void main() {
     }
     else {
         float camera_distance = distance(camera, world_position.xyz);
+        float beam = max(0.0, 1.0 - camera_distance / 10.0);
+        fragment_light = max(fragment_light, torch * beam * beam);
         float fog = clamp(camera_distance / fog_distance, 0.0, 1.0);
         fog_factor = fog * fog * fog * fog;
         float dy = world_position.y - camera.y;
