@@ -198,6 +198,20 @@ also use `/online` and a full WebSocket URL. The server sends an idle heartbeat
 to help keep proxy connections open. The browser retries disconnected
 connections with backoff and refreshes loaded chunks after reconnecting.
 Block edits are paused while disconnected; they are not queued.
+
+Compose mounts the browser game; it does **not** compile it. After client
+changes, rebuild with Emscripten and deploy `craftw.html`, `craftw.js`,
+`craftw.wasm` and `craftw.data` together under `NETCRAFT_BUILD_PATH`
+(default `./NetCraft/build`). Caddy revalidates the shell, and the three
+downloads share a content-based version. Reopen the game after deploying.
+
+New browsers negotiate compressed batches and subscribe to loaded chunks.
+The server caches settled chunk snapshots until edits invalidate them,
+rotates movement updates across 64-block regions, and refreshes nearby
+creatures periodically, including spectator views. The `NetCraft metrics`
+log reports simulation time, active regions, pending work, chunk requests,
+cache hits, raw and transmitted bytes, and failed feed polls.
+
 Disconnecting a wallet does not close the game; its reward address is cleared
 and can be connected again while playing.
 
@@ -280,22 +294,41 @@ A CashToken output overrides the value tier. The category hash consistently
 selects a Wraith, Regent, Bat or Skitter. For multiple categories, the first
 in hexadecimal order wins, preferring NFT categories. Input-only burns are not
 identified. While decoding is pending (`Unknown`), byte size selects a Zombie,
-Brute or Golem. All forms use the same combat rules.
+Brute or Golem. Older feeds without traits retain the original three-hit combat.
+
+The category also selects a stable wool color. Configured emerald, redstone,
+lapis and gold categories default to Sprite, Drake, Wraith and Regent. Override
+these or add more by setting `NETCRAFT_MOB_SPECIES` on the NetCraft server to
+comma-separated `category=species` pairs (64 hexadecimal digits per category;
+lowercase `sprite`, `drake`, `wraith`, `regent`, `bat`, `skitter`, `brute` or
+`golem`). Invalid rules are ignored. The NFT commitment (otherwise the txid)
+and input/output counts shape horns, fins or a crest. Multi-category hybrids
+gain a second color and one extra hit point.
+
+Large values and byte sizes increase bulk. Five or more inputs add health;
+five or more outputs increase size and speed. The server derives fee rate
+from BCHN's base fee divided by serialized size, not a wallet balance. At
+2 sat/B or more, creatures move faster; after 30 minutes in the pool they
+slow down. Transactions of at least 100 BCH, 50,000 bytes or 100 combined
+inputs and outputs spawn crowned bosses. These rules never change rewards.
 
 Within 12 blocks, labels show the shortened transaction ID, nighttime form,
 size and decoded value. Aim at a transaction animal or monster in the browser
 to see the full txid, then press **I** or tap the prompt to inspect all inputs,
-outputs, token data, metadata and raw transaction hex. The inspector looks up
-live mempool transactions only. Deploy the backend, Rust server and rebuilt
+outputs, token data, fee rate, age, creature traits and raw transaction hex.
+Press **K**, tap the book icon on touchscreens or choose **Bestiary** in the inspector to see the first example of
+each decoded form you have aimed at, saved locally in this browser without
+transaction IDs. The inspector looks up live mempool transactions only.
+Deploy the backend, Rust server and rebuilt
 WASM client together.
 
 Aim and use the mining
-button or left click to hit a nearby monster with the pickaxe. The three-segment
-bar beside its name shows remaining health. Three hits, shared across attackers,
-restore it to animal form for the rest of the night. Health resets at dawn.
+button or left click to hit a nearby monster with the pickaxe. The segmented
+bar beside its name shows remaining health (2–10 hits, shared across attackers).
+Depleting it restores animal form for the rest of the night. Health resets at dawn.
 Each player starts with 10 lives, shown
 as hearts at the bottom center of the screen, and can
-lose one every two seconds to monster attacks. After the last life is lost, the
+lose one every two seconds to monster attacks (two against bosses). After the last life is lost, the
 player respawns at spawn with 10 lives. When the sky island plaza is installed,
 wildlife and transaction animals spawn on it while players are nearby. Movement and attacks are
 shared by the server and follow terrain and block edits. Separate, sparse wildlife
@@ -303,6 +336,46 @@ includes rainforest monkeys and tigers, desert elephants and giraffes, temperate
 deer, and taiga foxes. They never become zombies; only tigers attack nearby players.
 Animals despawn when no
 players are nearby and are not persisted across server restarts.
+
+### Survival and settlements
+
+In the online browser game, press **B** or tap **Bag**. Your inventory follows
+the existing browser guest ID, not a wallet, nickname or socket. Tabs using
+that ID share one balance. Reconnecting or changing wallets does not reset it.
+Clearing site storage loses access; the guest ID is not an authenticated
+wallet account. Never share it. Legacy clients without an ID (including bots)
+keep per-connection inventory.
+
+* **Carried** blocks supply crafting and building. Select a block in Bag or
+  cycle through the HUD. Death clears carried items. **Pack** up to 16 distinct
+  stacks of 64 to keep them through death; **Unpack** before using them.
+  Toggle **Move** to transfer one item or a stack.
+* Mine a log, then choose the plank recipe or put a log in the upper-left
+  square of the 2×2 grid. Craft four planks. Fill all four cells with planks
+  to make a **workbench**. Select and place it like any other block.
+* Aim at the bench within six blocks and reopen Bag for 3×3 recipes and
+  **Mark this workbench as home**. Bag shows home and current X/Y/Z; share
+  coordinates with neighbors. Mining the bench removes its markers. A marker
+  does not teleport you or change challenge respawns.
+* A ring of eight planks makes a **chest**. Place it, aim at it within six
+  blocks, then use **Store** and **Take**. Anyone nearby can use its 32 stacks
+  of 64. Refresh to see another player's changes. Empty it before breaking it.
+* Craft a stone pick for extra natural stone, cobble and gravel, or an axe
+  for logs and leaves. Each bonus harvest spends one of 64 uses. Placed blocks,
+  admin breaks and tracked ores never yield a tool bonus. **Repair** costs
+  two stones and a plank; equip a repaired tool to resume harvesting.
+  Tools survive death. Neither tool replaces or wears down the permanent
+  MINA pickaxe. The bench also makes bookshelves, lamps and decorative blocks.
+
+The server reads the recipe book compiled from `server/src/recipes.txt`.
+Set `NETCRAFT_RECIPES` to a newline-separated replacement and restart the
+server to customize it without rebuilding the client. Each line contains
+four (hand) or nine (bench) row-major block IDs, then `: output ID : count`.
+Use `0` for an empty cell; `5 0 0 0 : 8 : 4` is the plank recipe. Tool outputs
+240 and 241 have count one. Duplicate grids, empty inputs, invalid IDs and
+counts outside 1–64 fail startup. Back up the world SQLite database for
+inventory, homes and chests. World edits and inventory changes commit in the
+same transaction; reward data stays in the attached CashAddr database.
 
 ### Preview-inspired world
 
@@ -456,6 +529,20 @@ transaction outputs and fees; NFT-bearing inputs are not used. Verify the
 destination, category, amount and fee before approving. This implementation
 has not had an independent security audit. An attacker controlling the site or
 browser can steal an unlocked wallet, so use secure hosting and small amounts.
+
+#### Cosmetic crafting
+
+In CashCraft, open the wizard and gem **Game guide → Cosmetic crafting**.
+Each category with a positive fungible balance or an NFT in the scanned wallet
+unlocks sash and chevron tunics. NFT commitments also dye crown gems. Pick
+either or both and choose **Craft & equip** to see your portrait above the
+crosshair. Choose the plain tunic and no crown to remove the portrait.
+
+These styles are local to this page and optional. No tokens, inventory items,
+signatures or payments are required to equip them. They never affect mining,
+rewards, stats or other players. Only the selected colors and pattern go to
+the game for this feature. Refresh wallet balances after transfers; a successful
+scan removes lost styles, and disconnecting or changing wallets resets them.
 To reconnect after refresh, spend-capable account key material remains
 unencrypted in session storage until disconnect or tab closure. Browser session
 restore can retain it longer. Anyone with access to the tab, browser profile,
@@ -514,7 +601,7 @@ desktop browsers with four to limit rendering cost;
 use `/view <radius>` to adjust it. The right-hand block selector shows the
 current block enlarged followed by the next available mined blocks and their
 counts. Building consumes one matching block; blocks disappear from the selector
-when their count reaches zero. Inventory resets when the connection is lost or the page reloads.
+when their count reaches zero. The server restores the browser inventory on reconnect.
 `/noclip` is
 disabled by the online client; the server does not yet enforce movement
 collision against modified clients. Closing the wallet or notifications
@@ -694,6 +781,22 @@ In multiplayer mode, players can observe one another in the main view or in a pi
 Hit testing (what block the user is pointing at) is implemented by scanning a ray from the player’s position outward, following their sight vector. This is not a precise method, so the step rate can be made smaller to be more accurate.
 
 Collision testing simply adjusts the player’s position to remain a certain distance away from any adjacent blocks that are obstacles. (Clouds and plants are not marked as obstacles, so you pass right through them.)
+
+#### Light and blockchain weather
+
+Select a luminous block (such as Glowstone or Lamp On) to use it as a
+handheld torch. Placed lights propagate around obstacles and across chunk
+edges and corners. Roofs limit daylight, and deeper tunnels are darker.
+The handheld glow is local to your camera; it doesn't edit the world.
+
+On servers sending `WX,<mempool_count>,<tip_changed>`, the sky, clouds and
+fog gradually darken as the BCH mempool grows and clear as it drains.
+A tip-change flag of `1` sends a green and gold wave across the sky for
+three seconds. Nearby transaction mobs shed sparks when the server sends
+`MC,<id>` before `MD,<id>`. This marks departure from the mempool, not
+necessarily confirmation: evictions can also cause it. Ordinary despawns
+do not trigger sparks. Older servers and offline play keep clear skies.
+Rebuild the client with its shaders; no world migration is required.
 
 #### Sky Dome
 

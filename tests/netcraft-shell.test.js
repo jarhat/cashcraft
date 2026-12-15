@@ -6,6 +6,91 @@ import { runInNewContext } from 'node:vm';
 const shell = await readFile(new URL('../NetCraft/src/shell.html', import.meta.url), 'utf8');
 const script = shell.split("<script type='text/javascript'>")[1].split('</script>')[0];
 
+test('Bag sends shaped recipes and scoped chest actions without minting local items', () => {
+  const start = script.lastIndexOf('(function()', script.indexOf("const dialog = document.getElementById('survival')"));
+  const elements = new Map();
+  const sent = [];
+  function element(tag) {
+    return {
+      tag, children: [], style: {},
+      append(el) { this.children.push(el); },
+      replaceChildren() { this.children = []; },
+      addEventListener(type, fn) { this[type] = fn; },
+      setAttribute(name, value) { this[name] = value; },
+      showModal() { this.open = true; },
+      close() { this.open = false; }
+    };
+  }
+  const getElementById = id => {
+    if (!elements.has(id)) elements.set(id, element(id));
+    return elements.get(id);
+  };
+  const Module = {
+    ccall(name, _result, _types, [arg]) {
+      if (name === 'netcraft_item_name') return { 5: 'Log', 8: 'Plank' }[arg];
+      sent.push(arg);
+    }
+  };
+  runInNewContext(script.slice(start, script.indexOf('})();', start) + 5), {
+    Module, document: { createElement: element, getElementById }
+  });
+  const nodes = (el = getElementById('sv-body')) => [el, ...el.children.flatMap(child => nodes(child))];
+  const find = text => nodes().find(el => el.textContent === text);
+  Module.survivalPacket('recipe,5:0:0:0,8,4');
+  Module.survivalPacket('items,5:1,,-1,-1,0');
+  getElementById('survival-open').click();
+  Module.openSurvival();
+  Module.survivalPacket('station,0,0,0,0,');
+  Module.survivalPacket('items,5:1,,-1,-1,0');
+  const choose = nodes().find(el => el['aria-label'] === 'Fill from recipe');
+  choose.selectedIndex = 1;
+  choose.onchange();
+  find('Craft Plank × 4').click();
+  assert.ok(find('Log × 1'));
+  Module.survivalPacket('station,14,-2,200,8,5:1');
+  Module.survivalPacket('items,8:4,,-1,-1,0');
+  find('Store').click();
+  find('Take').click();
+  assert.deepEqual(sent, ['open', 'craft,5:0:0:0', 'put,8,1,-2,200,8', 'take,5,1,-2,200,8']);
+  Module.survivalPacket('reset');
+  assert.equal(getElementById('survival').open, false);
+  assert.equal(getElementById('survival-open').hidden, true);
+});
+
+test('bestiary stores first decoded forms, not pending entries or txids, and restores them', () => {
+  const start = script.lastIndexOf('(function()', script.indexOf("const focus = document.getElementById('mob-focus')"));
+  const code = script.slice(start, script.indexOf('})();', start) + 5);
+  const storage = new Map();
+  const elements = new Map();
+  function element() {
+    return { addEventListener() {}, showModal() {}, replaceChildren() { this.children = []; },
+      children: [], append(...nodes) { this.children.push(...nodes); } };
+  }
+  function load() {
+    const Module = {};
+    runInNewContext(code, {
+      Module, localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) },
+      document: { createElement: element, getElementById(id) {
+        const node = element();
+        elements.set(id, node);
+        return node;
+      } },
+    });
+    return Module;
+  }
+  const game = load();
+  game.focusMob('a'.repeat(64), 'Brute | 600 B | Unknown');
+  assert.equal(storage.size, 0);
+  game.focusMob('a'.repeat(64), 'Hybrid Bat | 600 B | CashToken', 'Lime Horns');
+  game.focusMob('b'.repeat(64), 'Hybrid Bat | 800 B | CashToken', 'Blue Fins');
+  assert.doesNotMatch([...storage.values()].join(''), /[ab]{64}/);
+  load().openBestiary();
+  const entries = elements.get('mob-fields').children;
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].children[0].textContent, 'Hybrid Bat');
+  assert.equal(entries[0].children[1].textContent, 'Lime Horns');
+});
+
 test('mining button and browser favicon use the pickaxe artwork', async () => {
   const index = await readFile(new URL('../index.html', import.meta.url), 'utf8');
   const artwork = await readFile(new URL('../public/pickaxe.svg', import.meta.url), 'utf8');
@@ -47,6 +132,17 @@ test('NetCraft initializes socket settings, touch controls and loading state bef
   const context = { document, window, console, Date, Math };
   runInNewContext(script, context);
   const updates = [];
+  context.location = { origin: 'https://cashcraft.test' };
+  const appearance = { type: 'netcraft-appearance', outfit: 0, chevron: true, crown: 2 };
+  $('appearance-hud').hidden = true;
+  window.listeners.message({ source: parent, origin: 'https://other.test', data: appearance });
+  assert.equal($('appearance-hud').hidden, true);
+  window.listeners.message({ source: parent, origin: context.location.origin, data: appearance });
+  assert.equal($('appearance-hud').hidden, false);
+  assert.equal($('appearance-crown').visibility, 'visible');
+  assert.match($('appearance-outfit').fill, /^#[0-9a-f]{6}$/);
+  window.listeners.message({ source: parent, origin: context.location.origin, data: { ...appearance, outfit: null, crown: null } });
+  assert.equal($('appearance-hud').hidden, true);
   context.Module.ccall = (name, result, types, args) => {
     if (name === 'netcraft_world_map_tile') return 8 * 43 + 1;
     updates.push([name, args[0]]);
@@ -158,6 +254,8 @@ test('game audio starts ambience from a gesture and mutes both ambience and effe
     return elements.get(id);
   };
   class AudioContext {
+    sampleRate = 44100;
+    createBuffer(_, length) { return { getChannelData: () => new Float32Array(length) }; }
     constructor() { this.state = 'suspended'; this.currentTime = 0; this.destination = {}; }
     async resume() { this.state = 'running'; }
     async decodeAudioData(data) { return data; }
@@ -237,7 +335,8 @@ test('touch controls recover from unavailable pointer capture and release outsid
   const document = { getElementById: $, querySelector: () => $('controls'), addEventListener() {} };
   const window = { addEventListener(type, fn) { (windowListeners[type] ||= []).push(fn); } };
   const warnings = [];
-  const context = { document, window, Date, Math, console: { warn: (...args) => warnings.push(args) } };
+  const context = { document, window, Date, Math, localStorage: { getItem: () => null },
+    console: { warn: (...args) => warnings.push(args) } };
   runInNewContext(script, context);
   const calls = [];
   context.Module._touch_set_mine = true;
@@ -363,7 +462,8 @@ test('touch block cycling continues outside the HUD when pointer capture fails',
   const document = { getElementById: $, querySelector: () => $('controls'), addEventListener() {} };
   const window = { PointerEvent: function() {}, addEventListener(type, fn) { (listeners[type] ||= []).push(fn); } };
   const warnings = [];
-  const context = { document, window, Date, Math, console: { warn: (...args) => warnings.push(args) } };
+  const context = { document, window, Date, Math, localStorage: { getItem: () => null },
+    console: { warn: (...args) => warnings.push(args) } };
   runInNewContext(script, context);
   const calls = [];
   context.Module._touch_scroll_items = true;

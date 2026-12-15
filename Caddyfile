@@ -17,6 +17,14 @@
     }
   }
   handle /api/* {
+    # The game iframe has an opaque origin. Only the public mob lookup is
+    # needed by it, not the rest of the wallet API.
+    @mob {
+      path /api/netcraft/transaction/*
+      method GET
+      header Origin null
+    }
+    header @mob Access-Control-Allow-Origin "null"
     reverse_proxy auth:3000 {
       header_up X-Preview-Origin {scheme}://{host}
     }
@@ -24,6 +32,8 @@
   handle /games/* {
     root * /srv
     header Access-Control-Allow-Origin *
+    @netcraft path /games/netcraft/*
+    header @netcraft Cache-Control "no-cache, must-revalidate"
     file_server
   }
   @unfurler {

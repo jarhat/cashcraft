@@ -16,6 +16,8 @@ typedef struct {
     GLuint extra4;
     GLuint extra5;
     GLuint cloud_offset;
+    GLint weather;
+    GLint torch;
 } Attrib;
 
 #endif

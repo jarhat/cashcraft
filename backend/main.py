@@ -11,7 +11,7 @@ import threading
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Iterator, Literal, NamedTuple
 from urllib.parse import quote
 
 import httpx
@@ -1179,12 +1179,25 @@ def netcraft_admin_proof(proof: NetcraftAdminProof, request: Request) -> Respons
     return Response(status_code=204 if configured in (claimed, address) else 202)
 
 
-_mob_kinds: dict[str, tuple[str, int, str]] = {}
+class MobDetails(NamedTuple):
+    kind: str
+    total: int
+    category: str
+    inputs: int
+    outputs: int
+    categories: tuple[str, ...]
+    commitment: str
+    fee_per_kb: int | None = None
+    first_seen: int = 0
+
+
+_mob_kinds: dict[str, MobDetails] = {}
 _mob_lock = threading.Lock()
 
 
-def _mob_outputs(txid: str, tx: dict) -> tuple[str, int, str]:
+def _mob_details(txid: str, tx: dict) -> MobDetails:
     if (not isinstance(tx, dict) or tx.get("txid") != txid
+            or not isinstance(tx.get("vin", []), list)
             or not isinstance(tx.get("vout"), list) or not tx["vout"]):
         raise ValueError("Invalid transaction")
     total = 0
@@ -1212,13 +1225,30 @@ def _mob_outputs(txid: str, tx: dict) -> tuple[str, int, str]:
         if "nft" in token:
             if not isinstance(token["nft"], dict):
                 raise ValueError("Invalid NFT")
-            nfts.add(category)
+            commitment = token["nft"].get("commitment", "")
+            if not isinstance(commitment, str) or not re.fullmatch(r"(?:[a-fA-F0-9]{2}){0,128}", commitment):
+                raise ValueError("Invalid NFT commitment")
+            nfts.add((category, commitment.lower()))
     # Category IDs are transaction hashes. Pick one independently of output order.
-    if nfts:
-        return "nft", total, min(nfts)
-    if categories:
-        return "token", total, min(categories)
-    return "bch", total, "-"
+    category, commitment = min(nfts) if nfts else (min(categories, default="-"), "")
+    kind = "nft" if nfts else "token" if categories else "bch"
+    return MobDetails(kind, total, category, len(tx.get("vin", [])), len(tx["vout"]),
+                      tuple(sorted(categories)), commitment)
+
+
+def _mob_outputs(txid: str, tx: dict) -> tuple[str, int, str]:
+    return _mob_details(txid, tx)[:3]
+
+
+def _mob_fee_per_kb(entry: dict) -> int | None:
+    fees = entry.get("fees")
+    base = fees.get("base", entry.get("fee")) if isinstance(fees, dict) else entry.get("fee")
+    if type(base) not in (int, float) or not 0 <= base <= 21_000_000:
+        return None
+    try:
+        return _satoshis(base) * 1000 // entry["size"]
+    except RuntimeError:
+        return None
 
 
 def _mob_snapshot(entries: dict) -> str:
@@ -1228,14 +1258,15 @@ def _mob_snapshot(entries: dict) -> str:
         for key, entry in entries.items()
     ):
         raise RuntimeError("Invalid BCHN mempool response")
-    sizes = {key.lower(): entry["size"] for key, entry in entries.items()}
+    entries = {key.lower(): entry for key, entry in entries.items()}
     with _mob_lock:
-        for key in _mob_kinds.keys() - sizes.keys():
+        for key in _mob_kinds.keys() - entries.keys():
             del _mob_kinds[key]
         # Decode only new transactions, in one bounded batch per poll.
         batch = set()
         budget = 512_000
-        for key, size in sizes.items():
+        for key, entry in entries.items():
+            size = entry["size"]
             if key not in _mob_kinds:
                 if batch and size > budget:
                     break
@@ -1259,7 +1290,7 @@ def _mob_snapshot(entries: dict) -> str:
                     key = reply["id"]
                     if key in batch and not reply.get("error"):
                         try:
-                            _mob_kinds[key] = _mob_outputs(key, reply.get("result"))
+                            _mob_kinds[key] = _mob_details(key, reply.get("result"))
                         except ValueError:
                             logger.warning("Invalid BCHN mob transaction")
                 if not batch.issubset(_mob_kinds):
@@ -1267,10 +1298,21 @@ def _mob_snapshot(entries: dict) -> str:
             except (httpx.HTTPError, ValueError):
                 logger.warning("NetCraft mob details unavailable; retaining transaction sizes")
         lines = []
-        for key, size in sizes.items():
+        for key, entry in entries.items():
+            size = entry["size"]
             if key in _mob_kinds:
-                kind, total, category = _mob_kinds[key]
-                lines.append(f"{key},{size},{kind},{total},{category}\n")
+                seen = entry.get("time")
+                if type(seen) is not int or not 0 < seen <= 9_999_999_999:
+                    seen = 0
+                fee = _mob_fee_per_kb(entry)
+                mob = _mob_kinds[key]
+                if fee != mob.fee_per_kb or seen != mob.first_seen:
+                    _mob_kinds[key] = mob._replace(fee_per_kb=fee, first_seen=seen)
+                line = f"{key},{size},{mob.kind},{mob.total},{mob.category}"
+                if mob.inputs:
+                    line += (f",{mob.inputs},{mob.outputs},{fee if fee is not None else '-'},{seen},"
+                             f"{len(mob.categories)},{mob.commitment or '-'}")
+                lines.append(line + "\n")
             else:
                 lines.append(f"{key},{size},unknown\n")
         return "".join(lines)
@@ -1279,15 +1321,21 @@ def _mob_snapshot(entries: dict) -> str:
 @app.get("/api/netcraft/transaction/{txid}")
 def netcraft_transaction(txid: str) -> Response:
     # Only inspect transactions already decoded for the live herd.
-    if not TXID_RE.fullmatch(txid) or txid not in _mob_kinds:
+    cached = _mob_kinds.get(txid)
+    if not TXID_RE.fullmatch(txid) or cached is None:
         raise HTTPException(status_code=404, detail="Transaction no longer in the herd or still decoding.")
     try:
         tx = bch_rpc("getrawtransaction", [txid, True])
-        kind, total, category = _mob_outputs(txid, tx)
+        mob = _mob_details(txid, tx)
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="Transaction details unavailable.") from exc
+    seen = cached.first_seen
+    fee = cached.fee_per_kb
     return JSONResponse({
-        "totalBCH": _bch_amount(total), "kind": kind, "category": category, "transaction": tx,
+        "totalBCH": _bch_amount(mob.total), "kind": mob.kind, "category": mob.category, "transaction": tx,
+        "inputCount": mob.inputs, "outputCount": mob.outputs, "categories": mob.categories,
+        "commitment": mob.commitment, "feeRate": fee / 1000 if fee is not None else None,
+        "firstSeen": seen or None, "ageSeconds": max(0, int(time.time()) - seen) if seen else None,
     }, headers={"Cache-Control": "no-store"})
 
 

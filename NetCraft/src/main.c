@@ -35,6 +35,8 @@
 #include "tinycthread.h"
 #include "util.h"
 #include "worldgen/world.h"
+#include "lighting.h"
+#include "atmosphere.h"
 #include "mining.h"
 #include "pickaxe.h"
 #include "vr.h"
@@ -113,6 +115,7 @@
 
 #ifdef __EMSCRIPTEN__
 static bool online_ready = false;
+static int stream_radius, stream_primary, stream_inset;
 static bool connecting = false;
 static double reconnect_at = 0;
 static double connect_started = 0;
@@ -1127,11 +1130,11 @@ bool has_lights(Chunk *chunk) {
     return false;
 }
 
-void dirty_chunk(Chunk *chunk) {
-    chunk->dirty = true;
+static void dirty_light_neighbors(Chunk *chunk) {
     if (has_lights(chunk)) {
         for (int dp = -1; dp <= 1; dp++) {
             for (int dq = -1; dq <= 1; dq++) {
+                if (!dp && !dq) continue;
                 Chunk *other = find_chunk(chunk->p + dp, chunk->q + dq);
                 if (other) {
                     other->dirty = true;
@@ -1139,6 +1142,11 @@ void dirty_chunk(Chunk *chunk) {
             }
         }
     }
+}
+
+void dirty_chunk(Chunk *chunk) {
+    chunk->dirty = true;
+    dirty_light_neighbors(chunk);
 }
 
 void occlusion(
@@ -1183,41 +1191,6 @@ void occlusion(
             light[i][j] = light_sum / 15.0 / 4.0;
         }
     }
-}
-
-#define XZ_SIZE (CHUNK_SIZE * 3 + 2)
-#define XZ_LO (CHUNK_SIZE)
-#define XZ_HI (CHUNK_SIZE * 2 + 1)
-#define Y_SIZE (WORLD_MAX_Y - WORLD_MIN_Y + 3)
-#define XYZ(x, y, z) ((y) * XZ_SIZE * XZ_SIZE + (x) * XZ_SIZE + (z))
-#define XZ(x, z) ((x) * XZ_SIZE + (z))
-
-void light_fill(
-    char *opaque, char *light,
-    int x, int y, int z, int w, int force)
-{
-    if (x + w < XZ_LO || z + w < XZ_LO) {
-        return;
-    }
-    if (x - w > XZ_HI || z - w > XZ_HI) {
-        return;
-    }
-    if (y < 0 || y >= Y_SIZE) {
-        return;
-    }
-    if (light[XYZ(x, y, z)] >= w) {
-        return;
-    }
-    if (!force && opaque[XYZ(x, y, z)]) {
-        return;
-    }
-    light[XYZ(x, y, z)] = w--;
-    light_fill(opaque, light, x - 1, y, z, w, 0);
-    light_fill(opaque, light, x + 1, y, z, w, 0);
-    light_fill(opaque, light, x, y - 1, z, w, 0);
-    light_fill(opaque, light, x, y + 1, z, w, 0);
-    light_fill(opaque, light, x, y, z - 1, w, 0);
-    light_fill(opaque, light, x, y, z + 1, w, 0);
 }
 
 void compute_chunk(WorkerItem *item) {
@@ -1274,7 +1247,7 @@ void compute_chunk(WorkerItem *item) {
                 // END TODO
                 opaque[XYZ(x, y, z)] = !is_transparent(w);
                 water[XYZ(x, y, z)] = abs(w) == Item_WATER;
-                if (opaque[XYZ(x, y, z)]) {
+                if (opaque[XYZ(x, y, z)] && abs(w) != Item_CLOUD) {
                     highest[XZ(x, z)] = MAX(highest[XZ(x, z)], y);
                 }
             } END_MAP_FOR_EACH;
@@ -1293,7 +1266,7 @@ void compute_chunk(WorkerItem *item) {
                     int x = ex - ox;
                     int y = ey - oy;
                     int z = ez - oz;
-                    light_fill(opaque, light, x, y, z, ew, 1);
+                    light_fill(opaque, light, x, y, z, ew);
                 } END_MAP_FOR_EACH;
             }
         }
@@ -1361,9 +1334,11 @@ void compute_chunk(WorkerItem *item) {
                     lights[index] = has_light ? light[XYZ(x + dx, y + dy, z + dz)] : 0;
                     shades[index] = 0;
                     if (y + dy <= highest[XZ(x + dx, z + dz)]) {
+                        // Tall caves still block skylight beyond the local AO samples.
+                        shades[index] = ey < 0 ? 0.85f : 0.42f;
                         for (int oy = 0; oy < 8 && y + dy + oy < Y_SIZE; oy++) {
                             if (opaque[XYZ(x + dx, y + dy + oy, z + dz)]) {
-                                shades[index] = 1.0 - oy * 0.125;
+                                shades[index] = MAX(shades[index], 1.0f - oy * 0.125f);
                                 break;
                             }
                         }
@@ -1458,6 +1433,10 @@ void load_chunk(WorkerItem *item) {
     Map *light_map = item->light_maps[1][1];
     create_world(p, q, map_set_func, block_map);
     db_load_blocks(block_map, p, q);
+    // Older saves and server snapshots may have lamps without explicit light rows.
+    MAP_FOR_EACH(block_map, x, y, z, w) {
+        if (w > 0 && is_illuminated(w)) map_set(light_map, x, y, z, is_illuminated(w));
+    } END_MAP_FOR_EACH;
     db_load_lights(light_map, p, q);
 }
 
@@ -1477,7 +1456,7 @@ void init_chunk(Chunk *chunk, int p, int q) {
     chunk->sign_faces = 0;
     chunk->buffer = 0;
     chunk->sign_buffer = 0;
-    dirty_chunk(chunk);
+    chunk->dirty = true;
     SignList *signs = &chunk->signs;
     sign_list_alloc(signs, 16);
     db_load_signs(signs, p, q);
@@ -1497,6 +1476,7 @@ static void load_chunk_maps(Chunk *chunk) {
     item.block_maps[1][1] = &chunk->map;
     item.light_maps[1][1] = &chunk->lights;
     load_chunk(&item);
+    dirty_light_neighbors(chunk);
 }
 
 void create_chunk(Chunk *chunk, int p, int q) {
@@ -1535,6 +1515,13 @@ void delete_chunks() {
             }
         }
         if (delete) {
+#ifdef __EMSCRIPTEN__
+            if (online_ready) {
+                char packet[48];
+                snprintf(packet, sizeof(packet), "CU,%d,%d\n", chunk->p, chunk->q);
+                client_send(packet);
+            }
+#endif
             map_free(&chunk->map);
             map_free(&chunk->lights);
             sign_list_free(&chunk->signs);
@@ -1574,6 +1561,7 @@ void check_workers() {
                     map_free(&chunk->lights);
                     map_copy(&chunk->map, block_map);
                     map_copy(&chunk->lights, light_map);
+                    dirty_light_neighbors(chunk);
                     request_chunk(item->p, item->q);
                 }
                 generate_chunk(chunk, item);
@@ -1789,6 +1777,7 @@ void force_chunks(Player *player) {
     if (resync && syncing_chunk_count() < MAX_SYNCING_CHUNKS) {
         Chunk *chunk = resync;
         chunk->needs_resync = 0;
+        if (chunk->lights.size) dirty_light_neighbors(chunk);
         map_free(&chunk->map);
         map_free(&chunk->lights);
         sign_list_free(&chunk->signs);
@@ -2126,6 +2115,9 @@ void _set_block(int p, int q, int x, int y, int z, int w, bool dirty) {
     if (chunk) {
         Map *map = &chunk->map;
         if (map_set(map, x, y, z, w)) {
+            if (!dirty && w > 0 && is_illuminated(w)) {
+                map_set(&chunk->lights, x, y, z, is_illuminated(w));
+            }
             if (dirty) {
                 dirty_chunk(chunk);
             }
@@ -2210,13 +2202,20 @@ void builder_block(int x, int y, int z, int w) {
     }
 }
 
+static Atmosphere atmosphere;
+static Attrib spark_attrib;
+static GLuint spark_buffer;
+static int inventory_items[INVENTORY_COUNT_LEN];
+static int inventory_item_count;
+static bool survival_synced;
+
 int render_chunks(Attrib *attrib, Player *player) {
     int result = 0;
     State *s = &player->state;
     ensure_chunks(player);
     int p = chunked(s->x);
     int q = chunked(s->z);
-    float light = get_daylight();
+    float light = get_daylight() * (1.0f - 0.45f * atmosphere.storm);
     float matrix[16];
     set_matrix_3d(
         matrix, g->width, g->height,
@@ -2229,7 +2228,11 @@ int render_chunks(Attrib *attrib, Player *player) {
     glUniform1i(attrib->sampler, 0);
     glUniform1i(attrib->extra1, 2);
     glUniform1f(attrib->extra2, light);
-    glUniform1f(attrib->extra3, g->render_radius * CHUNK_SIZE);
+    glUniform1f(attrib->extra3, g->render_radius * CHUNK_SIZE * (1.0f - 0.38f * atmosphere.storm));
+    glUniform2f(attrib->weather, atmosphere.storm, atmosphere.celebration);
+    int held = player == g->players && g->item_index >= 0 && g->item_index < inventory_item_count
+        ? inventory_items[g->item_index] : 0;
+    glUniform1f(attrib->torch, SHOW_LIGHTS ? is_illuminated(held) / 15.0f : 0);
     glUniform1i(attrib->extra4, g->ortho);
     glUniform1f(attrib->timer, time_of_day());
     double now = glfwGetTime();
@@ -2313,6 +2316,43 @@ void render_sign(Attrib *attrib, Player *player) {
     del_buffer(buffer);
 }
 
+static void render_departures(float *matrix) {
+    if (!atmosphere.count) return;
+    static const float directions[8][2] = {
+        {1, 0}, {.7f, .7f}, {0, 1}, {-.7f, .7f},
+        {-1, 0}, {-.7f, -.7f}, {0, -1}, {.7f, -.7f}
+    };
+    GLfloat points[MAX_BURSTS * 8][4];
+    int count = 0;
+    for (int i = 0; i < atmosphere.count; ++i) {
+        const DepartureBurst *burst = &atmosphere.bursts[i];
+        float t = burst->age;
+        for (int j = 0; j < 8; ++j) {
+            float *point = points[count++];
+            point[0] = burst->position[0] + directions[j][0] * t * 1.5f;
+            point[1] = burst->position[1] + 0.8f + t * (2.5f + (j % 3) - 3 * t);
+            point[2] = burst->position[2] + directions[j][1] * t * 1.5f;
+            point[3] = t;
+        }
+    }
+    glUseProgram(spark_attrib.program);
+    glUniformMatrix4fv(spark_attrib.matrix, 1, GL_FALSE, matrix);
+    if (!spark_buffer) glGenBuffers(1, &spark_buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, spark_buffer);
+    glBufferData(GL_ARRAY_BUFFER, count * sizeof(points[0]), points, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(spark_attrib.position);
+    glVertexAttribPointer(spark_attrib.position, 4, GL_FLOAT, GL_FALSE, 0, 0);
+#ifndef __EMSCRIPTEN__
+    glEnable(GL_PROGRAM_POINT_SIZE);
+#endif
+    glDrawArrays(GL_POINTS, 0, count);
+#ifndef __EMSCRIPTEN__
+    glDisable(GL_PROGRAM_POINT_SIZE);
+#endif
+    glDisableVertexAttribArray(spark_attrib.position);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
 void render_players(Attrib *attrib, Attrib *names, Player *player) {
     State *s = &player->state;
     float matrix[16];
@@ -2334,6 +2374,7 @@ void render_players(Attrib *attrib, Attrib *names, Player *player) {
         }
     }
     animals_render(attrib, matrix, s->x, s->y, s->z, g->render_radius, g->zombies_active);
+    render_departures(matrix);
     if (g->show_ui) {
         animals_render_names(names, matrix, s->x, s->y, s->z, g->zombies_active);
     }
@@ -2349,6 +2390,7 @@ void render_sky(Attrib *attrib, Player *player, GLuint buffer) {
     glUniformMatrix4fv(attrib->matrix, 1, GL_FALSE, matrix);
     glUniform1i(attrib->sampler, 2);
     glUniform1f(attrib->timer, time_of_day());
+    glUniform2f(attrib->weather, atmosphere.storm, atmosphere.celebration);
     draw_triangles_3d_sky(attrib, buffer, 512 * 3);
 }
 
@@ -2535,8 +2577,6 @@ static void render_crosshairs(Attrib *attrib) {
 }
 
 static GLuint item_buffers[256];
-static int inventory_items[INVENTORY_COUNT_LEN];
-static int inventory_item_count;
 
 static void sync_inventory_items(void) {
     int selected = inventory_item_count && g->item_index >= 0 &&
@@ -2571,6 +2611,8 @@ void render_item(Attrib *attrib) {
     glUniform1i(attrib->sampler, 0);
     glUniform1i(attrib->extra1, 2);
     glUniform1f(attrib->extra2, 1);
+    glUniform2f(attrib->weather, 0, 0);
+    glUniform1f(attrib->torch, 0);
     glUniform1f(attrib->extra3, 100000);
     glUniform1i(attrib->extra4, 0);
     glUniform1f(attrib->timer, time_of_day());
@@ -3278,6 +3320,41 @@ int get_targeted_block(int *x, int *y, int *z, int *face) {
     return hit_test(false, s->x, s->y, s->z, s->rx, s->ry, x, y, z);
 }
 
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE const char *netcraft_item_name(int item) {
+    return item > 0 && item < 256 && block_names[item] ? block_names[item] : "Block";
+}
+
+EMSCRIPTEN_KEEPALIVE void netcraft_survival(const char *command) {
+    if (!online_ready || g->mode != MODE_ONLINE || g->typing) return;
+    char message[160];
+    if (strcmp(command, "open") == 0) {
+        int x = 0, y = 0, z = 0, face;
+        mining_stop();
+        building_stop();
+        int target = get_targeted_block(&x, &y, &z, &face);
+        glfwSetInputMode(g->window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        EM_ASM(Module.openSurvival(););
+        if (target == Item_CHEST || target == Item_WORKBENCH) {
+            snprintf(message, sizeof(message), "SV,open,%d,%d,%d\n", x, y, z);
+        } else {
+            snprintf(message, sizeof(message), "SV,open\n");
+        }
+    } else if (strncmp(command, "select,", 7) == 0) {
+        int item = atoi(command + 7);
+        for (int i = 0; i < inventory_item_count; i++) {
+            if (inventory_items[i] == item) g->item_index = i;
+        }
+        return;
+    } else {
+        size_t len = strlen(command);
+        if (!survival_synced || len > 128 || strspn(command, "abcdefghijklmnopqrstuvwxyz0123456789,:-") != len) return;
+        snprintf(message, sizeof(message), "SV,%s\n", command);
+    }
+    client_send(message);
+}
+#endif
+
 bool on_pickaxe_attack(void) {
     if (g->mode != MODE_ONLINE) return false;
 #ifdef __EMSCRIPTEN__
@@ -3391,7 +3468,7 @@ void on_build() {
             if (g->mode == MODE_ONLINE && (!target || !chunk_is_ready(target))) return;
 #endif
             if (g->mode == MODE_ONLINE && pending_placement.active) return;
-            if (!Inventory_use(&g->inventory, hw)) {
+            if (!survival_synced && !Inventory_use(&g->inventory, hw)) {
                 add_message("Mine this block type before building with it.");
                 return;
             }
@@ -3484,7 +3561,13 @@ void on_key(GLFWwindow *window, int key, int scancode, int action, int mods) {
         return;
     }
 #ifdef __EMSCRIPTEN__
-    if (key == 'I' && !g->typing && !control && !super && EM_ASM_INT(return Module.inspectMob();)) {
+    if (key == 'B' && !g->typing && !control && !super) {
+        netcraft_survival("open");
+        return;
+    }
+    if (!g->typing && !control && !super &&
+        ((key == 'I' && EM_ASM_INT(return Module.inspectMob();)) ||
+         (key == 'K' && EM_ASM_INT(return Module.openBestiary();)))) {
         glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
         return;
     }
@@ -4103,6 +4186,15 @@ void parse_buffer(char *buffer, int len) {
     while (line) {
         int pid;
         int value;
+        if (strncmp(line, "SV,", 3) == 0) {
+            if (strncmp(line, "SV,items,", 9) == 0 && Inventory_snapshot(&g->inventory, line + 9)) {
+                survival_synced = true;
+                sync_inventory_items();
+            }
+#ifdef __EMSCRIPTEN__
+            EM_ASM({ Module.survivalPacket(UTF8ToString($0)); }, line + 3);
+#endif
+        }
 #ifdef __EMSCRIPTEN__
         if (strncmp(line, "CG,", 3) == 0) {
             EM_ASM({
@@ -4151,6 +4243,14 @@ void parse_buffer(char *buffer, int len) {
             &animal_id, &ax, &ay, &az, &heading, animal_name, &pacified, &species, &health) >= 5) {
             animals_update(animal_id, ax, ay, az, heading, animal_name, pacified != 0, species, health);
         }
+        if (!strncmp(line, "WX,", 3)) weather_update(&atmosphere, line);
+        if (line[0] == 'M' && sscanf(line, "MC,%u", &animal_id) == 1) {
+            float position[3];
+            if (animals_position(animal_id, position)) {
+                float dx = position[0] - s->x, dz = position[2] - s->z;
+                if (dx * dx + dz * dz < 64 * 64) departure_burst(&atmosphere, position);
+            }
+        }
         if (line[0] == 'M' && sscanf(line, "MD,%u", &animal_id) == 1) {
             animals_remove(animal_id);
         }
@@ -4193,8 +4293,10 @@ void parse_buffer(char *buffer, int len) {
         int bp, bq, bx, by, bz, bw;
         int mined_item;
         if (line[0] == 'I' && sscanf(line, "I,%d", &mined_item) == 1) {
-            Inventory_collect(&g->inventory, mined_item);
-            sync_inventory_items();
+            if (!survival_synced) {
+                Inventory_collect(&g->inventory, mined_item);
+                sync_inventory_items();
+            }
 #ifdef __EMSCRIPTEN__
             EM_ASM_ARGS({
                 if (Module.playBlockSound) Module.playBlockSound(0);
@@ -4285,7 +4387,7 @@ void parse_buffer(char *buffer, int len) {
             pending_placement.active && pending_placement.x == jx &&
             pending_placement.y == jy && pending_placement.z == jz &&
             pending_placement.item == item && (accepted == 0 || accepted == 1)) {
-            if (!accepted) {
+            if (!accepted && !survival_synced) {
                 Inventory_collect(&g->inventory, item);
                 sync_inventory_items();
             }
@@ -4467,6 +4569,7 @@ void parse_buffer(char *buffer, int len) {
 }
 
 void reset_model() {
+    atmosphere = (Atmosphere){0};
     g->last_commit = glfwGetTime();
     g->last_update = glfwGetTime();
     g->previous_iter_timestamp = glfwGetTime();
@@ -4480,6 +4583,7 @@ void reset_model() {
     g->flying = false;
     set_admin_tools(false);
     g->item_index = 0;
+    survival_synced = false;
     Inventory_reset(&g->inventory);
     sync_inventory_items();
     pending_placement.active = false;
@@ -4609,6 +4713,8 @@ int main(int argc, char **argv) {
     block_attrib.extra4 = glGetUniformLocation(program, "ortho");
     block_attrib.extra5 = glGetUniformLocation(program, "flow_time");
     block_attrib.cloud_offset = glGetUniformLocation(program, "cloud_offset");
+    block_attrib.weather = glGetUniformLocation(program, "weather");
+    block_attrib.torch = glGetUniformLocation(program, "torch");
     block_attrib.camera = glGetUniformLocation(program, "camera");
     block_attrib.timer = glGetUniformLocation(program, "timer");
 
@@ -4647,6 +4753,11 @@ int main(int argc, char **argv) {
     sky_attrib.matrix = glGetUniformLocation(program, "matrix");
     sky_attrib.sampler = glGetUniformLocation(program, "sampler");
     sky_attrib.timer = glGetUniformLocation(program, "timer");
+    sky_attrib.weather = glGetUniformLocation(program, "weather");
+    program = load_program("shaders/spark_vertex.glsl", "shaders/pickaxe_fragment.glsl");
+    spark_attrib.program = program;
+    spark_attrib.position = glGetAttribLocation(program, "position");
+    spark_attrib.matrix = glGetUniformLocation(program, "matrix");
 
     // CHECK COMMAND LINE ARGUMENTS //
     if (argc > 1) {
@@ -4728,6 +4839,21 @@ int main(int argc, char **argv) {
 
 void main_inited(void);
 
+#ifdef __EMSCRIPTEN__
+static void update_stream(void) {
+    if (!online_ready) return;
+    int primary = g->observe1 ? g->players[g->observe1].id : 0;
+    int inset = g->observe2 ? g->players[g->observe2].id : 0;
+    if (stream_radius == g->render_radius && stream_primary == primary && stream_inset == inset) return;
+    stream_radius = g->render_radius;
+    stream_primary = primary;
+    stream_inset = inset;
+    char packet[64];
+    snprintf(packet, sizeof(packet), "VS,%d,%d,%d\n", stream_radius, primary, inset);
+    client_send(packet);
+}
+#endif
+
 void client_opened(int fd, void *userData) {
 #ifdef __EMSCRIPTEN__
     if (!client_is_socket(fd) || !connecting) return;
@@ -4746,6 +4872,10 @@ void client_opened(int fd, void *userData) {
     add_message("Connected to server");
     client_start();
     client_version(1);
+#ifdef __EMSCRIPTEN__
+    stream_radius = 0;
+    update_stream();
+#endif
     login();
 #ifdef __EMSCRIPTEN__
     if (guest_id[0]) {
@@ -4772,6 +4902,8 @@ void client_connection_failed(void) {
     if (!connecting && !online_ready) return;
     connecting = false;
     online_ready = false;
+    survival_synced = false;
+    EM_ASM(Module.survivalPacket('reset'););
     g->flying = false;
     set_admin_tools(false);
     for (int i = 0; i < g->chunk_count; ++i) {
@@ -4782,6 +4914,7 @@ void client_connection_failed(void) {
     sync_inventory_items();
     pending_placement.active = false;
     animals_clear();
+    atmosphere = (Atmosphere){0};
     client_stop();
     client_disable();
     while (g->player_count > 1) {
@@ -4905,6 +5038,8 @@ void main_shutdown() {
     client_stop();
     client_disable();
     del_buffer(sky_buffer);
+    del_buffer(spark_buffer);
+    spark_buffer = 0;
     if (crosshair_buffer) {
         del_buffer(crosshair_buffer);
         crosshair_buffer = 0;
@@ -4973,6 +5108,7 @@ void one_iter() {
     double dt = now - g->previous_iter_timestamp;
     dt = MIN(dt, 0.2);
     dt = MAX(dt, 0.0);
+    atmosphere_tick(&atmosphere, dt);
     g->previous_iter_timestamp = now;
 
     // HANDLE MOUSE INPUT //
@@ -5022,6 +5158,9 @@ void one_iter() {
     if (g->player_count != 0) {
         g->observe1 = g->observe1 % g->player_count;
         g->observe2 = g->observe2 % g->player_count;
+#ifdef __EMSCRIPTEN__
+        update_stream();
+#endif
     }
     delete_chunks();
     if (g->observe1 || g->observe2) {
@@ -5180,8 +5319,9 @@ void render_scene() {
             }
             tx = animals_inspect(camera->x, camera->y, camera->z, vx, vy, vz, range);
         }
-        EM_ASM(Module.focusMob($0 ? UTF8ToString($0) : "", $1 ? UTF8ToString($1) : "");,
-            tx ? tx->txid : NULL, tx ? tx->details : NULL);
+        EM_ASM(Module.focusMob($0 ? UTF8ToString($0) : "", $1 ? UTF8ToString($1) : "",
+            $2 ? UTF8ToString($2) : "", $3);,
+            tx ? tx->txid : NULL, tx ? tx->details : NULL, tx ? tx->traits : NULL, tx ? tx->first_seen : 0.);
     }
 #endif
     char text_buffer[1024];

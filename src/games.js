@@ -5,8 +5,24 @@ const games = {
   pk2: { title: 'Pekka Kana 2', url: '/games/pk2/index.html' },
 };
 const netcraftServer = import.meta.env?.VITE_NETCRAFT_WS_URL || '-';
+const bestiaryKey = 'cashcraft.bestiary.v1';
 
-export function setupGames($, { translate, getRewardAddress = () => null, isWalletConnected = null, getMinaBalance = () => 0n, hasMinaPickaxe = () => false, getGuestId = getGameGuestId, openPlayerTransfer, openGamePaymentRequest, signGameWalletChallenge, autoOpen = false, autoOpenGame = 'netcraft' }) {
+function bestiary() {
+  try {
+    const records = JSON.parse(localStorage.getItem(bestiaryKey) || '[]');
+    if (Array.isArray(records)) return records.filter(validDiscovery).slice(0, 36);
+  } catch (error) {
+    console.warn('Cannot restore CashCraft bestiary:', error.message);
+  }
+  return [];
+}
+
+function validDiscovery(entry) {
+  return Array.isArray(entry) && entry.length === 2 &&
+    entry.every(s => typeof s === 'string' && s.length > 0 && s.length < 256);
+}
+
+export function setupGames($, { translate, getRewardAddress = () => null, isWalletConnected = null, getMinaBalance = () => 0n, hasMinaPickaxe = () => false, getGuestId = getGameGuestId, openPlayerTransfer, openGamePaymentRequest, signGameWalletChallenge, updateCosmetics, autoOpen = false, autoOpenGame = 'netcraft' }) {
   const dialog = $('game-dialog');
   const frame = $('game-frame');
   const stage = $('game-stage');
@@ -219,6 +235,7 @@ export function setupGames($, { translate, getRewardAddress = () => null, isWall
   let tutorialControlsVisible = false;
   let craftingNoteShown = false;
   const updateRewardAddress = (address) => {
+    updateCosmetics?.(activeGame === 'netcraft');
     const connected = isWalletConnected ? isWalletConnected() : Boolean(address);
     const crafting = activeGame === 'netcraft' && connected && Boolean(address) &&
       !hasMinaPickaxe() && getMinaBalance() >= 2n;
@@ -251,6 +268,10 @@ export function setupGames($, { translate, getRewardAddress = () => null, isWall
   frame.addEventListener('load', () => {
     walletProof = null;
     if (activeGame) document.documentElement.classList.remove('game-link-loading');
+    if (activeGame === 'netcraft') {
+      const entries = bestiary();
+      if (entries.length) frame.contentWindow?.postMessage({ type: 'netcraft-bestiary', entries }, '*');
+    }
     updateRewardAddress(getRewardAddress());
     if (activeGame === 'netcraft' && sharedTutorialPending) {
       sharedTutorialPending = false;
@@ -512,6 +533,19 @@ export function setupGames($, { translate, getRewardAddress = () => null, isWall
   }
   window.addEventListener('message', async (event) => {
     if (event.source !== frame.contentWindow || activeGame !== 'netcraft') return;
+    if (event.data?.type === 'netcraft-discovery') {
+      const { entry } = event.data;
+      if (event.origin !== 'null' || !validDiscovery(entry)) return;
+      const entries = new Map(bestiary());
+      if (entries.has(entry[0]) || entries.size >= 36) return;
+      entries.set(...entry);
+      try {
+        localStorage.setItem(bestiaryKey, JSON.stringify([...entries]));
+      } catch (error) {
+        console.warn('Cannot save CashCraft bestiary:', error.message);
+      }
+      return;
+    }
     if (event.data?.type === 'netcraft-challenge') {
       if (event.origin === window.location.origin) receiveChallenge(event.data.packet);
       return;
@@ -757,6 +791,7 @@ export function setupGames($, { translate, getRewardAddress = () => null, isWall
     }
     generation++;
     activeGame = null;
+    updateCosmetics?.(false);
     craftingNoteShown = false;
     sharedTutorialPending = false;
     stopTutorial();

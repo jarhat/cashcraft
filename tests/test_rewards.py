@@ -77,6 +77,31 @@ class RewardTests(unittest.TestCase):
             self.assertEqual(client.get(path, headers=headers).text, "")
             self.assertFalse(backend._mob_kinds)
 
+    def test_mob_fee_age_and_hybrid_traits_follow_verbose_snapshot(self):
+        key, category = "a" * 64, "f" * 64
+        tx = {"txid": key, "vin": [{}, {}], "vout": [
+            {"value": 1, "tokenData": {"category": category, "nft": {"commitment": "FE01"}}},
+            {"value": 0, "tokenData": {"category": key}},
+        ]}
+        entry = {"size": 250, "time": 100, "fees": {"base": 0.00000625, "modified": 1}}
+        with patch.object(backend, "_mob_kinds", {}), patch.object(backend.httpx, "post") as post, \
+             patch.object(backend, "bch_rpc", return_value=tx), patch.object(backend.time, "time", return_value=120):
+            post.return_value.json.return_value = [{"id": key, "result": tx}]
+            self.assertEqual(backend._mob_snapshot({key: entry}),
+                             f"{key},250,nft,100000000,{category},2,2,2500,100,2,fe01\n")
+            data = TestClient(backend.app).get("/api/netcraft/transaction/" + key).json()
+            self.assertEqual((data["feeRate"], data["ageSeconds"], data["inputCount"], data["outputCount"]),
+                             (2.5, 20, 2, 2))
+            self.assertEqual(data["categories"], [key, category])
+            self.assertEqual(data["commitment"], "fe01")
+            entry.pop("fees")
+            entry["fee"] = 0.00000250
+            self.assertIn(",2,2,1000,100,2,fe01\n", backend._mob_snapshot({key: entry}))
+            post.assert_called_once()
+            tx["vout"][0]["tokenData"]["nft"]["commitment"] = "ab,\n"
+            with self.assertRaises(ValueError):
+                backend._mob_details(key, tx)
+
     def test_mob_inspector_preserves_all_outputs_and_selects_category_independent_of_order(self):
         key = "a" * 64
         outputs = [
@@ -90,7 +115,8 @@ class RewardTests(unittest.TestCase):
         outputs.reverse()
         self.assertEqual(backend._mob_outputs(key, tx), expected)
         client = TestClient(backend.app)
-        with patch.object(backend, "_mob_kinds", {key: expected}), patch.object(backend, "bch_rpc", return_value=tx) as rpc:
+        with patch.object(backend, "_mob_kinds", {key: backend._mob_details(key, tx)}), \
+             patch.object(backend, "bch_rpc", return_value=tx) as rpc:
             path = "/api/netcraft/transaction/"
             self.assertEqual(client.get(path + "0" * 64).status_code, 404)
             rpc.assert_not_called()

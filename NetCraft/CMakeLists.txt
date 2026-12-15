@@ -118,6 +118,10 @@ if (EMSCRIPTEN)
         add_definitions(-DBUILD_WASM)
         set_property(TARGET craft APPEND_STRING PROPERTY LINK_FLAGS " -s WASM=1")
         set_target_properties(craft PROPERTIES OUTPUT_NAME "craftw")
+        set_property(TARGET craft APPEND PROPERTY LINK_DEPENDS "${CMAKE_SOURCE_DIR}/version-assets.cmake")
+        add_custom_command(TARGET craft POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -P "${CMAKE_SOURCE_DIR}/version-assets.cmake"
+            WORKING_DIRECTORY "$<TARGET_FILE_DIR:craft>" VERBATIM)
         include_directories(deps/uthash)
     endif ()
 endif ()

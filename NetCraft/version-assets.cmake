@@ -1,0 +1,18 @@
+# The HTML is revalidated on launch. Give all Emscripten downloads the same
+# content key so a browser cannot pair new glue with an older WASM or data file.
+set(digests "")
+foreach(asset craftw.js craftw.wasm craftw.data)
+    if(EXISTS "${asset}")
+        file(SHA256 "${asset}" digest)
+        string(APPEND digests "${digest}")
+    endif()
+endforeach()
+string(SHA256 version "${digests}")
+string(SUBSTRING "${version}" 0 16 version)
+file(READ craftw.html shell)
+if(NOT shell MATCHES "craftw\\.js" OR NOT shell MATCHES "__NETCRAFT_ASSETS__")
+    message(FATAL_ERROR "Unable to version the NetCraft browser shell")
+endif()
+string(REPLACE "craftw.js" "craftw.js?v=${version}" shell "${shell}")
+string(REPLACE "__NETCRAFT_ASSETS__" "${version}" shell "${shell}")
+file(WRITE craftw.html "${shell}")

@@ -16,6 +16,7 @@
 #include "client.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include "packet.h"
 #else
 #include "tinycthread.h"
 #define RECV_SIZE 4096
@@ -199,7 +200,33 @@ void client_message(int fd, void *userData) {
         char next = pending[complete];
         pending[complete] = '\0';
         void (*parse_buffer)(char *, int) = (void (*)(char *, int))userData;
-        parse_buffer(pending, (int)complete);
+        char *start = pending;
+        for (char *line = pending; line < pending + complete;) {
+            char *end = strchr(line, '\n');
+            if (!end) break;
+            if (!strncmp(line, "ZC,", 3)) {
+                if (line > start) {
+                    *line = '\0';
+                    parse_buffer(start, (int)(line - start));
+                    if (!client_is_socket(fd)) return;
+                }
+                *end = '\0';
+                char page[NETCRAFT_PAGE_SIZE + 1];
+                int size = decode_page(line + 3, page);
+                if (!size) {
+                    fprintf(stderr, "Invalid compressed NetCraft update\n");
+                    client_connection_failed();
+                    return;
+                }
+                parse_buffer(page, size);
+                if (!client_is_socket(fd)) return;
+                start = end + 1;
+            }
+            line = end + 1;
+        }
+        if (start < pending + complete) {
+            parse_buffer(start, (int)(pending + complete - start));
+        }
         if (!client_is_socket(fd)) return;
         pending[complete] = next;
         memmove(pending, pending + complete, pending_used - complete);

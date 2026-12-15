@@ -54,6 +54,7 @@ test('MINA pickaxe follows the paid entitlement or a balance of 2 MINA', async (
     registeredRewardAddress: 'address', minaPickaxe: false, rewardCategory: 'mina', API_BASE_URL: '',
     deriveScanAddresses: () => [],
     scanWallet: async () => ({ addresses: [], utxos: context.nextUtxos }),
+    updateGameCosmetics() {},
     renderBalances() {}, loadRewardCategory: async () => {}, notifyTokenReceipts() {},
     updateGameRewardAddress: () => updates.push(context.minaPickaxe),
     updatePickaxeStatus: async () => context.unlocked,
