@@ -2,6 +2,7 @@
 #include <GLFW/glfw3.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "animals.h"
@@ -24,6 +25,8 @@ typedef struct {
     bool pacified;
     int health;
     int species;
+    Monster monster;
+    char details[48];
     char name[ANIMAL_NAME_LENGTH + 1];
 } Animal;
 
@@ -31,8 +34,8 @@ static Animal *animals;
 static size_t animal_count;
 static size_t animal_capacity;
 static GLuint animal_buffer;
-static GLuint zombie_buffers[2];
-enum { ZOMBIE_PARTS = 6 };
+static GLuint zombie_buffers[MONSTER_COUNT][2];
+static int zombie_parts[MONSTER_COUNT];
 static GLuint wildlife_buffers[SPECIES_COUNT];
 static int wildlife_parts[SPECIES_COUNT];
 
@@ -90,6 +93,23 @@ void animals_update(unsigned int id, float x, float y, float z, int heading, con
     }
 }
 
+Monster transaction_monster(unsigned int bytes, const char *kind) {
+    if (!strcmp(kind, "nft")) return REGENT;
+    if (!strcmp(kind, "token")) return WRAITH;
+    return bytes >= 4000 ? GOLEM : bytes >= 500 ? BRUTE : ZOMBIE;
+}
+
+void animals_transaction(unsigned int id, unsigned int bytes, const char *kind) {
+    size_t i = animal_index(id);
+    if (i == animal_count || animals[i].id != id || animals[i].species || !bytes || bytes > 1000000) return;
+    Animal *a = &animals[i];
+    a->monster = transaction_monster(bytes, kind);
+    const char *type = a->monster == REGENT ? "CashToken NFT" : a->monster == WRAITH ? "CashToken" :
+        !strcmp(kind, "bch") ? "BCH" : "Unknown";
+    static const char *names[] = {"Zombie", "Brute", "Golem", "Wraith", "Regent"};
+    snprintf(a->details, sizeof(a->details), "%s | %u B | %s", names[a->monster], bytes, type);
+}
+
 unsigned int animals_target(float x, float y, float z, float vx, float vy, float vz, float *distance) {
     double now = glfwGetTime();
     for (int step = 0; step <= 128; ++step) {
@@ -142,9 +162,11 @@ void animals_shutdown(void) {
     animal_capacity = 0;
     del_buffer(animal_buffer);
     animal_buffer = 0;
-    for (int i = 0; i < 2; ++i) {
-        del_buffer(zombie_buffers[i]);
-        zombie_buffers[i] = 0;
+    for (int i = 0; i < MONSTER_COUNT; ++i) {
+        for (int pose = 0; pose < 2; ++pose) {
+            del_buffer(zombie_buffers[i][pose]);
+            zombie_buffers[i][pose] = 0;
+        }
     }
     for (int i = 1; i < SPECIES_COUNT; ++i) {
         del_buffer(wildlife_buffers[i]);
@@ -177,16 +199,38 @@ static GLuint make_animal_buffer(void) {
     return gen_faces(10, ANIMAL_PARTS * 6, data);
 }
 
-static GLuint make_zombie_buffer(int pose) {
-    GLfloat *data = malloc_faces(10, ZOMBIE_PARTS * 6);
+static GLuint make_zombie_buffer(Monster monster, int pose) {
+    GLfloat *data = malloc_faces(10, 16 * 6);
+    int parts = 0;
+#define PART(x, y, z, sx, sy, sz, material) \
+    animal_part(data + parts++ * 360, x, y, z, sx, sy, sz, material)
     float stride = pose ? .15f : -.15f;
-    animal_part(data, 0, 1.05f, 0, .65f, .8f, .4f, 9);
-    animal_part(data + 360, 0, 1.75f, 0, .6f, .6f, .5f, block_id_by_name("Jack-o'-Lantern"));
-    animal_part(data + 2 * 360, -.19f, .32f, stride, .25f, .64f, .3f, 5);
-    animal_part(data + 3 * 360, .19f, .32f, -stride, .25f, .64f, .3f, 5);
-    animal_part(data + 4 * 360, -.43f, 1.15f, -.3f, .2f, .22f, .8f, 15);
-    animal_part(data + 5 * 360, .43f, 1.15f, -.3f, .2f, .22f, .8f, 15);
-    return gen_faces(10, ZOMBIE_PARTS * 6, data);
+    bool heavy = monster == BRUTE || monster == GOLEM;
+    bool royal = monster == REGENT;
+    bool spirit = royal || monster == WRAITH;
+    int coat = royal ? 42 : spirit ? 45 : monster == GOLEM ? Item_COBBLE : heavy ? Item_BRICK : Item_SNOW;
+    PART(0, 1.05f, 0, heavy ? .86f : .65f, .8f, heavy ? .62f : .4f, coat);
+    PART(0, 1.75f, 0, .6f, .6f, .5f, monster == ZOMBIE ? block_id_by_name("Jack-o'-Lantern") : 47);
+    if (spirit) {
+        PART(0, .48f, 0, .78f, .52f, .55f, coat);
+        PART(0, 1.1f, -.23f, .24f, .24f, .09f, royal ? 36 : 37);
+        if (royal) PART(0, 1.98f, 0, .72f, .12f, .61f, 36);
+    }
+    for (int s = -1; s <= 1; s += 2) {
+        if (monster != ZOMBIE) PART(s * .14f, 1.76f, -.26f, .13f, .065f, .04f, spirit ? 37 : 46);
+        if (spirit) {
+            PART(s * .34f, royal ? 2.02f : 1.74f, 0, .12f, .23f, .17f, royal ? 36 : 37);
+            PART(s * .42f, 1.15f + s * stride, -.35f, .2f, .24f, .4f, 41);
+        } else {
+            PART(s * .19f, .32f, -s * stride, heavy ? .36f : .25f, .64f, .3f, heavy ? coat : Item_WOOD);
+            PART(s * (heavy ? .52f : .43f), 1.15f, -.3f, heavy ? .33f : .2f,
+                heavy ? .42f : .22f, .8f, heavy ? coat : Item_LEAVES);
+            if (monster == GOLEM) PART(s * .5f, 1.43f, 0, .46f, .31f, .7f, Item_STONE);
+        }
+    }
+#undef PART
+    zombie_parts[monster] = parts;
+    return gen_faces(10, parts * 6, data);
 }
 
 static GLuint make_wildlife_buffer(int species) {
@@ -252,7 +296,6 @@ void animals_render(Attrib *attrib, float *view, float x, float y, float z, int 
     if (!animal_buffer) animal_buffer = make_animal_buffer();
     double now = glfwGetTime();
     int pose = ((int)(now * 3)) % 2;
-    if (night && !zombie_buffers[pose]) zombie_buffers[pose] = make_zombie_buffer(pose);
     for (size_t i = 0; i < animal_count; ++i) {
         float pos[3];
         animal_position(&animals[i], now, pos);
@@ -272,10 +315,13 @@ void animals_render(Attrib *attrib, float *view, float x, float y, float z, int 
         if (species) {
             if (!wildlife_buffers[species]) wildlife_buffers[species] = make_wildlife_buffer(species);
             draw_triangles_3d_ao(attrib, wildlife_buffers[species], wildlife_parts[species] * 36);
+        } else if (night && !animals[i].pacified) {
+            Monster monster = animals[i].monster;
+            GLuint *buffer = &zombie_buffers[monster][pose];
+            if (!*buffer) *buffer = make_zombie_buffer(monster, pose);
+            draw_triangles_3d_ao(attrib, *buffer, zombie_parts[monster] * 36);
         } else {
-            bool zombie = night && !animals[i].pacified;
-            draw_triangles_3d_ao(attrib, zombie ? zombie_buffers[pose] : animal_buffer,
-                (zombie ? ZOMBIE_PARTS : ANIMAL_PARTS) * 36);
+            draw_triangles_3d_ao(attrib, animal_buffer, ANIMAL_PARTS * 36);
         }
     }
 }
@@ -314,16 +360,20 @@ void animals_render_names(Attrib *attrib, float *view, float x, float y, float z
             *bar = '\0';
         }
         int length = strlen(label);
-        if (faces + length > capacity) {
-            capacity = capacity ? capacity * 2 : 64;
+        int extra = !species && dx * dx + dy * dy + dz * dz <= 12 * 12 ? strlen(animals[i].details) : 0;
+        if (faces + length + extra > capacity) {
+            capacity = (faces + length + extra) * 2;
             float *grown = realloc(data, capacity * 30 * sizeof(*data));
             if (!grown) break;
             data = grown;
         }
-        for (int j = 0; j < length; ++j) {
+        for (int j = 0; j < length + extra; ++j) {
             float vertices[24];
-            make_character(vertices, (j - (length - 1) * .5f) * glyph,
-                0, glyph / 2, glyph, label[j]);
+            bool detail = j >= length;
+            int column = detail ? j - length : j;
+            make_character(vertices, (column - ((detail ? extra : length) - 1) * .5f) * glyph,
+                detail ? glyph * 2.5f : 0, glyph / 2, glyph,
+                detail ? animals[i].details[column] : label[column]);
             for (int v = 0; v < 6; ++v) {
                 const float *vertex = vertices + v * 4;
                 float *out = data + faces * 30 + v * 5;

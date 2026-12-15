@@ -4,9 +4,97 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 BOTS = Path(__file__).resolve().parents[1] / "NetCraft" / "CraftBot"
+with patch.object(sys, "path", [str(BOTS), str(BOTS.parent), *sys.path]):
+    import builder
+    from craftbot import CraftBot, Player
+    from humanoidbot import HumanoidBot
+    from world import load_generator
+
+
+class BotBehaviorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dll = load_generator()
+        cls.plaza = builder.make_park({(0, 40, -12): 1}, ["plaza", "worksites"])
+
+    def bot(self, kind=CraftBot):
+        bot = kind()
+        bot.world.dll = self.dll
+        bot.id = 4
+        bot.spawn = (0, 182, 0)
+        bot.players[4] = Player(4, position=(*bot.spawn, 0, 0))
+        self.messages = []
+        bot.send = self.messages.append
+        for p, q in builder.CORNER_SIGNS:
+            key = (min(0, p), min(0, q))
+            bot.world.cache[key] = {}
+            bot.loaded_chunks.add(key)
+        for (x, y, z), block in self.plaza.items():
+            bot.world.cache[x // 32, z // 32][x, y, z] = block
+        return bot
+
+    def test_worker_walks_mines_and_waits_for_confirmation(self):
+        bot = self.bot()
+        with patch("craftbot.monotonic", return_value=0) as clock:
+            for _ in range(40):
+                bot.patrol_step()
+                if self.messages[-1].startswith("MB,"):
+                    break
+            self.assertEqual(self.messages[-1], "MB,20,182,4")
+            bot.patrol_step()
+            self.assertEqual(self.messages[-1], "MB,20,182,4")
+            clock.return_value = 5
+            bot.patrol_step()
+            bot.patrol_step()
+            self.assertEqual(self.messages[-1], "B,20,182,4,0")
+            self.assertEqual(bot.get_block(20, 182, 4), 46)
+            bot.handle_command("I,46")
+            bot.patrol_step()
+            self.assertEqual(bot.get_block(20, 182, 4), 0)
+            self.assertEqual(self.messages[-1], "B,25,181,4,46")
+            self.assertEqual(bot.get_block(25, 181, 4), 0)
+            bot.handle_command("J,25,181,4,46,1")
+            self.assertEqual(bot.get_block(25, 181, 4), 46)
+
+    def test_worker_rechecks_markers_and_rejected_edits(self):
+        bot = self.bot()
+        bot.player.position = (22, 182, 6, 0, 0)
+        with patch("craftbot.monotonic", side_effect=[0, 5]):
+            bot.patrol_step()
+            bot.patrol_step()
+        bot.handle_command("B,0,0,20,182,4,0")
+        bot.handle_command("T,Invalid block edit.")
+        bot.handle_command("B,0,0,25,181,8,4")
+        bot.patrol_step()
+        self.assertEqual(self.messages[-1], "MB,20,182,6")
+        bot.handle_command("B,0,0,23,181,3,0")
+        self.messages.clear()
+        bot.patrol_step()
+        self.assertFalse(any(line.startswith(("MB,", "B,")) for line in self.messages))
+
+    def test_guard_pursues_then_returns_and_workers_defend(self):
+        guard = self.bot(HumanoidBot)
+        guard.handle_command("ZN,1")
+        guard.handle_command("M,8,6,181,0,0,-,0,0,3")
+        for _ in range(5):
+            guard.patrol_step()
+        self.assertEqual(self.messages[-1], "ZA,8")
+        guard.handle_command("MD,8")
+        for _ in range(5):
+            guard.patrol_step()
+        self.assertEqual(guard.player.position[:3], guard.spawn)
+        worker = self.bot()
+        worker.handle_command("ZN,1")
+        worker.handle_command("M,3,0,181,2,0,-,0,0,2")
+        worker.patrol_step()
+        self.assertEqual(self.messages[-1], "ZA,3")
+        worker.handle_command("M,3,0,181,2,0,-,1,0,0")
+        worker.patrol_step()
+        self.assertNotEqual(self.messages[-1], "ZA,3")
 
 
 class CraftBotJoinTests(unittest.TestCase):
