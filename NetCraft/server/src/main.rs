@@ -175,6 +175,11 @@ struct TxDetails {
 type ChainFeed = BTreeMap<String, Option<TxDetails>>;
 
 impl Animal {
+    fn append_update(&self, feed: &ChainFeed, output: &mut String) {
+        output.push_str(&self.message());
+        self.append_details(feed, output);
+    }
+
     fn append_details(&self, feed: &ChainFeed, output: &mut String) {
         if let Some(Some(tx)) = feed.get(&self.txid) {
             output.push_str(&format!("MT,{},{},{},{}", self.id, tx.bytes, tx.kind, self.txid));
@@ -711,7 +716,7 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
     let mut updates = String::new();
     let count = state.animals.len();
     let start = state.animal_cursor;
-    let State { animals, db, .. } = &mut *state;
+    let State { animals, db, mempool, .. } = &mut *state;
     for offset in 0..count.min(ANIMAL_MOVES_PER_TICK) {
         let animal = &mut animals[(start + offset) % count];
         let tiger = matches!(animal.wildlife, Some((Species::Tiger, _, _)));
@@ -781,7 +786,8 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
                 animal.heading = (animal.heading + 1) % 4;
             }
         }
-        updates.push_str(&animal.message());
+        // Movement can be the first update a client processes for this animal.
+        animal.append_update(mempool, &mut updates);
     }
     state.animal_cursor = (start + ANIMAL_MOVES_PER_TICK) % count.max(1);
 
@@ -870,8 +876,7 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
                     health: ZOMBIE_HEALTH,
                     wildlife: None,
                 };
-                updates.push_str(&animal.message());
-                animal.append_details(&state.mempool, &mut updates);
+                animal.append_update(&state.mempool, &mut updates);
                 state.animals.push(animal);
             }
         }
@@ -2135,8 +2140,7 @@ fn serve_client(server: Arc<Server>, stream: TcpStream) -> io::Result<()> {
             ));
         }
         for animal in &state.animals {
-            snapshot.push_str(&animal.message());
-            animal.append_details(&state.mempool, &mut snapshot);
+            animal.append_update(&state.mempool, &mut snapshot);
         }
         if !snapshot.is_empty() {
             send(&player, snapshot.into_bytes());
@@ -3492,6 +3496,13 @@ mod tests {
         assert_eq!(one, two);
         assert_eq!(one, format!("M,1,-8.00,179.50,-8.00,1,aaaaaa...aaaaaa,0,0,3\nMT,1,715,nft,{},123,{}\n",
             "a".repeat(64), "b".repeat(64)));
+
+        // A client missing the spawn packet must recover even if the feed never changes.
+        update_animals_at(&server, 0).unwrap();
+        let night = String::from_utf8(first.try_iter().flatten().collect()).unwrap();
+        assert!(night.contains("ZN,1\n"));
+        assert!(night.contains(&format!(",aaaaaa...aaaaaa,0,0,3\nMT,1,715,nft,{},123,{}\n",
+            "a".repeat(64), "b".repeat(64))));
     }
 
     #[test]
