@@ -1,5 +1,13 @@
 # Row-major grid (0 = empty) : output : quantity
 5 0 0 0 : 8 : 4
+11 0 0 0 : 6 : 1
+6 0 6 0 : 3 : 2
+5 0 7 0 : 4 : 1
+5 0 2 0 : 10 : 1
+8 8 6 6 : 53 : 1
+# Hand tools start with eight bonus harvests.
+6 6 0 0 : 241 : 1
+11 11 8 0 : 240 : 1
 8 8 8 8 : 53 : 1
 6 6 6 6 : 3 : 4
 2 2 2 2 : 75 : 4

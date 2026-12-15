@@ -10,6 +10,7 @@ static int mined;
 static int swings;
 static int builds;
 static bool attacking;
+static int arrows, pulses;
 
 double glfwGetTime(void) { return now; }
 float is_hardness(int block) { return block == 2 ? INFINITY : 2.0f; }
@@ -23,6 +24,10 @@ void on_mining_target(int x, int y, int z) { (void)x; (void)y; (void)z; }
 void on_build(void) { builds++; }
 void on_mining_swing(void) { swings++; }
 bool on_pickaxe_attack(void) { return attacking; }
+void on_ranged_action(ActionTool tool) {
+    if (tool == TOOL_BOW) arrows++;
+    if (tool == TOOL_GATLING) pulses++;
+}
 
 static void check_rate(double step) {
     now = 0;
@@ -169,5 +174,28 @@ int main(void) {
     mining_start();
     assert(mined == before + 1);
     mining_stop();
+    mining_set_tool(TOOL_BOW);
+    mining_start();
+    now += 2;
+    mining_tick();
+    assert(arrows == 1 && !is_mining());
+    mining_stop();
+    mining_start();
+    assert(arrows == 2);
+    mining_set_tool(TOOL_GATLING);
+    now += 1;
+    mining_tick();
+    assert(!pulses);
+    mining_start();
+    now += .1;
+    mining_tick();
+    assert(pulses == 1);
+    now += .2;
+    mining_tick();
+    assert(pulses == 2);
+    mining_stop();
+    now += 1;
+    mining_tick();
+    assert(pulses == 2 && mined == before + 1);
     return 0;
 }

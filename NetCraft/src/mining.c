@@ -17,6 +17,9 @@ static bool wallet_pickaxe = false;
 static bool wallet_connected = false;
 static bool admin_axe = false;
 static bool holding_mine_button = false;
+static ActionTool action_tool = TOOL_PICKAXE;
+static double last_action = -1;
+static double action_delay;
 static bool attacking_animal = false;
 static int building_progress = 0;
 static bool holding_build_button = false;
@@ -72,7 +75,24 @@ void mining_set_admin(bool enabled) {
 }
 
 bool is_mining() {
-    return holding_mine_button && target_w != 0 && !attacking_animal;
+    return action_tool == TOOL_PICKAXE && holding_mine_button && target_w != 0 && !attacking_animal;
+}
+
+ActionTool mining_tool(void) {
+    return action_tool;
+}
+
+void mining_set_tool(ActionTool tool) {
+    mining_stop();
+    action_tool = tool;
+}
+
+static void ranged_action(void) {
+    double now = glfwGetTime();
+    if (now >= last_action && now - last_action < action_delay) return;
+    last_action = now;
+    action_delay = action_tool == TOOL_BOW ? .85 : .22;
+    on_ranged_action(action_tool);
 }
 
 bool mining_is_swinging(void) {
@@ -100,6 +120,10 @@ void mining_tick() {
     target_w = get_targeted_block(&target_x, &target_y, &target_z, &target_face);
 
     if (holding_mine_button) {
+        if (action_tool != TOOL_PICKAXE) {
+            if (action_tool == TOOL_GATLING) ranged_action();
+            return;
+        }
         if (admin_axe) return; // One instant break per press.
         bool was_attacking = attacking_animal;
         attacking_animal = on_pickaxe_attack();
@@ -149,6 +173,11 @@ void mining_tick() {
 }
 
 void mining_start() {
+    if (action_tool != TOOL_PICKAXE) {
+        if (!holding_mine_button) ranged_action();
+        holding_mine_button = true;
+        return;
+    }
     holding_mine_button = true;
     mining_started = glfwGetTime();
     mining_swing_started = mining_started;

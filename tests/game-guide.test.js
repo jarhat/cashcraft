@@ -137,6 +137,18 @@ test('wizard tips fade without blocking play and crafting requires two spendable
   assert.equal($('game-guide').open, false);
   assert.equal($('game-wizard-message').textContent, undefined);
   $('game-frame').listeners.load();
+  const shortcuts = [];
+  $('game-frame').contentWindow.postMessage = message => shortcuts.push(message);
+  const shortcut = { key: 'b', target: { closest: () => null }, preventDefault() {} };
+  toolbar.contains = el => el === shortcut.target;
+  $('game-dialog').contains = () => false;
+  documentListeners.keydown(shortcut);
+  documentListeners.keydown({ ...shortcut, key: 'K', ctrlKey: true });
+  documentListeners.keydown({ ...shortcut, target: { closest: () => $('game-send-name') } });
+  $('game-guide').open = true;
+  documentListeners.keydown(shortcut);
+  $('game-guide').open = false;
+  assert.deepEqual(shortcuts, [{ type: 'netcraft-shortcut', key: 'b' }]);
   assert.equal($('game-wizard-speech').hidden, false);
   assert.match($('game-wizard-message').textContent, /bottom left to walk.*game view to look around/);
   $('game-wizard-next').listeners.click();

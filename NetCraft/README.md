@@ -319,11 +319,19 @@ outputs, token data, fee rate, age, creature traits and raw transaction hex.
 Press **K**, tap the book icon on touchscreens or choose **Bestiary** in the inspector to see the first example of
 each decoded form you have aimed at, saved locally in this browser without
 transaction IDs. The inspector looks up live mempool transactions only.
+Press **I** again to close the inspector or **K** again to close the bestiary.
+**Esc** closes either view or the Bag. Click the world to resume mouse look.
 Deploy the backend, Rust server and rebuilt
 WASM client together.
 
-Aim and use the mining
-button or left click to hit a nearby monster with the pickaxe. The segmented
+Press **Q** or tap the tool selector below **Bag** to cycle through the
+pickaxe, bow and Gatling blaster in multiplayer. Left-click or use the
+touch action button. The bow sends one arcade arrow per press (3 points,
+24 blocks); the Gatling blaster repeats while held (1 point, 12 blocks).
+Both are available without crafting or ammo. They hit nighttime monsters
+and eligible opponents in active PvP or opposing-team Capture the Flag
+rounds, never wildlife or bystanders. Blocks stop shots. Switch back to
+the pickaxe to mine or hit a nearby monster. The segmented
 bar beside its name shows remaining health (2–10 hits, shared across attackers).
 Depleting it restores animal form for the rest of the night. Health resets at dawn.
 Each player starts with 10 lives, shown
@@ -333,26 +341,43 @@ player respawns at spawn with 10 lives. When the sky island plaza is installed,
 wildlife and transaction animals spawn on it while players are nearby. Movement and attacks are
 shared by the server and follow terrain and block edits. Separate, sparse wildlife
 includes rainforest monkeys and tigers, desert elephants and giraffes, temperate
-deer, and taiga foxes. They never become zombies; only tigers attack nearby players.
+deer, and taiga foxes. Birds fly above the terrain and fish swim in lakes and
+plaza fountains. Draining their water removes the fish. Wildlife never becomes
+zombies; only tigers attack nearby players.
 Animals despawn when no
 players are nearby and are not persisted across server restarts.
 
 ### Survival and settlements
 
-In the online browser game, press **B** or tap **Bag**. Your inventory follows
+In the online browser game, press **B** to toggle the Bag or tap **Bag**.
+Right-click a chest or workbench within six blocks to use it. Hold **Shift**
+while right-clicking to build against it instead. Your inventory follows
 the existing browser guest ID, not a wallet, nickname or socket. Tabs using
 that ID share one balance. Reconnecting or changing wallets does not reset it.
 Clearing site storage loses access; the guest ID is not an authenticated
 wallet account. Never share it. Legacy clients without an ID (including bots)
 keep per-connection inventory.
 
-* **Carried** blocks supply crafting and building. Select a block in Bag or
-  cycle through the HUD. Death clears carried items. **Pack** up to 16 distinct
+At spawn, aim at the chest at `(3, 181, -3)` and press **B**, tap **Bag** or
+right-click. **Shared chest** appears first in the Bag. If you only see
+regular inventory, move closer, aim at the chest itself and choose **Refresh**.
+Close chat before using shortcuts. If the Bag button never appears in
+multiplayer, check that the server and mounted browser build are both current.
+
+* **Carried** blocks supply crafting and building. Use the Bag's quick belt
+  menus to swap carried blocks into slots **1–9**, then press the number to
+  select one. Empty slots compact and the order resets on reconnect.
+  Death clears carried items. **Pack** up to 16 distinct
   stacks of 64 to keep them through death; **Unpack** before using them.
-  Toggle **Move** to transfer one item or a stack.
-* Mine a log, then choose the plank recipe or put a log in the upper-left
-  square of the 2×2 grid. Craft four planks. Fill all four cells with planks
-  to make a **workbench**. Select and place it like any other block.
+  Toggle **Move** to transfer one, a stack, or half (rounded up). Shift-click
+  **Pack**, **Unpack**, **Store** or **Take** to move a stack just once.
+* Mine a log, then choose the plank recipe or put a log anywhere in the 2×2
+  grid. Craft four planks. Fill all four cells with planks, or put two planks
+  above two stones, to make a **workbench**. Select and place it like any
+  other block. Recipes can slide within the grid without rotating. Hand
+  recipes also fit in the 3×3 grid. A log above dirt makes brick; a log
+  above sand makes glass. Convert cobble into stone, or stack two stones
+  vertically to make two stone bricks.
 * Aim at the bench within six blocks and reopen Bag for 3×3 recipes and
   **Mark this workbench as home**. Bag shows home and current X/Y/Z; share
   coordinates with neighbors. Mining the bench removes its markers. A marker
@@ -361,7 +386,9 @@ keep per-connection inventory.
   blocks, then use **Store** and **Take**. Anyone nearby can use its 32 stacks
   of 64. Refresh to see another player's changes. Empty it before breaking it.
 * Craft a stone pick for extra natural stone, cobble and gravel, or an axe
-  for logs and leaves. Each bonus harvest spends one of 64 uses. Placed blocks,
+  for logs and leaves. Two stones side by side make a hand axe. Two cobbles
+  side by side with a plank below the left one make a hand pick. Tools
+  crafted by hand start with 8 bonus harvests, workbench tools with 64. Placed blocks,
   admin breaks and tracked ores never yield a tool bonus. **Repair** costs
   two stones and a plank; equip a repaired tool to resume harvesting.
   Tools survive death. Neither tool replaces or wears down the permanent
@@ -406,7 +433,8 @@ python3 NetCraft/builder.py
 ```
 
 This requires Python 3 and a C compiler and creates `data/netcraft.db` for
-Compose. The central plaza has a boardwalk linking four tiered fountains,
+Compose. A public chest at `(3, 181, -3)` is within reach of spawn.
+The central plaza has a boardwalk linking four tiered fountains,
 flower beds and benches around the spawn avenues. An antlered jade dragon
 flies over the city. Take a side bridge off a spawn avenue to visit the two
 northern step pyramids or the two southern pagoda districts. Each pyramid
@@ -415,8 +443,12 @@ crossroads run under giant green BCH globes, separate from the seven
 star-marked garden orbs. All four districts also connect to the outer loop.
 Four marked supply racks on the plaza let [CraftBot workers](CraftBot/README.md)
 mine wool and build gates without harvesting the surrounding city.
-The four outer landmarks, 108 blocks from the center, include a glass observatory, a
-lagoon and waterfall, ruined arches, and a grove. The park is at `y=180`;
+The landmarks 108 blocks from the center include a glass observatory, a
+lagoon and waterfall, ruined arches, and a grove. Follow the suspension bridges
+to the skyline ring at 186 blocks: four corner temples with reflecting pools,
+windmills to the west, conservatories to the east, balloons to the north and a
+southern bazaar. The islands taper down as far as 54 blocks below the deck.
+The park is at `y=180`;
 only verified admins can fly up using double-tap Space. To add
 the donation QR, set `DONATION_ADDRESS` in `builder.py` to the desired address
 and install Python's `segno` package before building. The QR is omitted when
@@ -431,7 +463,8 @@ database, and run `python3 NetCraft/builder.py --add-park data/netcraft.db`.
 Existing block, light and sign edits are preserved; park blocks at those
 positions are skipped, so existing edits may leave gaps or obstruct paths.
 To extend an older park without overlaying its dragon, append
-`--park-module city --park-module bridges`. Existing rails can still block
+`--park-module city --park-module skyline --park-module bridges`. Include
+`--park-module plaza` for the spawn chest. Existing rails can still block
 new bridge entrances. Use a fresh database for the full layout. Restart the server
 to load changes; do not run the builder while it runs.
 

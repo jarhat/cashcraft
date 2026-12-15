@@ -7,6 +7,7 @@ const BENCH: i32 = 53;
 const PICK: u8 = 240;
 const AXE: u8 = 241;
 const USES: i32 = 64;
+const HAND_USES: i32 = 8;
 pub const DEFAULT_RECIPES: &str = include_str!("recipes.txt");
 
 #[derive(Clone)]
@@ -337,7 +338,7 @@ fn craft(player: &mut Player, r: &Recipe) -> bool {
         if *durability != -1 {
             return false;
         }
-        *durability = USES;
+        *durability = if r.grid.len() == 4 { HAND_USES } else { USES };
         player.gear.equipped = r.output;
     } else {
         let n = &mut player.inventory[r.output as usize];
@@ -624,6 +625,33 @@ mod tests {
         assert_eq!(state.players[&1].inventory[8], 0);
         assert_eq!(state.players[&2].inventory[8], 2);
         assert!(!occupied(&state.db, 1, 200, 0).unwrap());
+    }
+
+    #[test]
+    fn hand_tools_consume_materials_once_and_wear_out() {
+        let (server, _first, _second) = setup();
+        handle_command(&server, 1, &format!("G,{}", "d".repeat(64))).unwrap();
+        server
+            .state
+            .lock()
+            .unwrap()
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory[6] = 4;
+        for _ in 0..2 {
+            handle_command(&server, 1, "SV,craft,6:6:0:0").unwrap();
+        }
+        let mut state = server.state.lock().unwrap();
+        let p = state.players.get_mut(&1).unwrap();
+        assert_eq!(p.inventory[6], 2);
+        assert_eq!(p.gear.equipped, AXE);
+        let logs = p.inventory[5];
+        for _ in 0..9 {
+            edit(p, 5, 0, true, false);
+        }
+        assert_eq!(p.inventory[5], logs + 17);
+        assert_eq!(p.gear.equipped, 0);
     }
 
     #[test]

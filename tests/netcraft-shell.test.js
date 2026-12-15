@@ -28,6 +28,7 @@ test('Bag sends shaped recipes and scoped chest actions without minting local it
   const Module = {
     ccall(name, _result, _types, [arg]) {
       if (name === 'netcraft_item_name') return { 5: 'Log', 8: 'Plank' }[arg];
+      if (name === 'netcraft_belt_item') return [5, 8][arg];
       sent.push(arg);
     }
   };
@@ -47,14 +48,100 @@ test('Bag sends shaped recipes and scoped chest actions without minting local it
   choose.onchange();
   find('Craft Plank × 4').click();
   assert.ok(find('Log × 1'));
+  function setCell(i, id) {
+    const cell = nodes().find(el => el['aria-label'] === `Ingredient ${i}`);
+    cell.value = id;
+    cell.onchange();
+  }
+  setCell(1, 0);
+  setCell(4, 5);
+  find('Craft Plank × 4').click();
+  assert.equal(sent.pop(), 'craft,5:0:0:0');
+  Module.survivalPacket('recipe,5:0:8:0,8,2');
+  Module.survivalPacket('items,5:1;8:4,,-1,-1,0');
+  setCell(4, 8);
+  setCell(3, 5);
+  assert.ok(find('No matching recipe').disabled);
+  setCell(3, 0);
+  setCell(2, 5);
+  find('Craft Plank × 2').click();
+  assert.equal(sent.pop(), 'craft,5:0:8:0');
+  const slot = nodes().find(el => el.tag === 'label').children[0];
+  slot.value = '8';
+  slot.onchange();
+  assert.equal(sent.pop(), 'belt,8,0');
   Module.survivalPacket('station,14,-2,200,8,5:1');
   Module.survivalPacket('items,8:4,,-1,-1,0');
+  assert.equal(nodes().find(el => el.tag === 'h3').textContent, 'Shared chest · 1/32');
   find('Store').click();
   find('Take').click();
   assert.deepEqual(sent, ['open', 'craft,5:0:0:0', 'put,8,1,-2,200,8', 'take,5,1,-2,200,8']);
+  Module.survivalPacket('items,8:9,8:61,-1,-1,0');
+  find('Pack').click({ shiftKey: true });
+  find('Store').click();
+  find('Move: one ⇄').click();
+  find('Move: stack ⇄').click();
+  find('Store').click();
+  find('Unpack').click();
+  assert.deepEqual(sent.slice(-4), ['pack,8,3', 'put,8,1,-2,200,8', 'put,8,5,-2,200,8', 'unpack,8,31']);
   Module.survivalPacket('reset');
   assert.equal(getElementById('survival').open, false);
   assert.equal(getElementById('survival-open').hidden, true);
+});
+
+test('modal shortcuts run before GLFW and ignore repeats and browser shortcuts', () => {
+  const start = script.lastIndexOf('(function()', script.indexOf("const bag = document.getElementById('survival')"));
+  const dialog = () => ({ open: false, close() { this.open = false; } });
+  const bag = dialog(), inspector = dialog(), book = { hidden: false };
+  const elements = { survival: bag, 'mob-inspector': inspector, 'mob-book': book };
+  const handlers = {};
+  const shortcuts = [];
+  let typing = false;
+  const Module = {
+    openBestiary() { book.hidden = true; },
+    _is_typing() { return typing; },
+    ccall(name, _result, _types, [code]) {
+      assert.equal(name, 'netcraft_shortcut');
+      shortcuts.push(String.fromCharCode(code));
+    }
+  };
+  runInNewContext(script.slice(start, script.indexOf('})();', start) + 5), {
+    Module,
+    window: { addEventListener(type, fn, capture) { if (capture) handlers[type] = fn; } },
+    document: { getElementById: id => elements[id] }
+  });
+  function press(key, options) {
+    let stopped = false;
+    handlers.keydown({ key, ...options, preventDefault() {}, stopImmediatePropagation() { stopped = true; } });
+    return stopped;
+  }
+  assert.equal(press('b'), false);
+  Module.gameReady = true;
+  typing = true;
+  assert.equal(press('b'), false);
+  typing = false;
+  assert.equal(press('k', { metaKey: true }), false);
+  assert.equal(press('i', { repeat: true }), false);
+  assert.ok(press('b'));
+  assert.ok(press('K'));
+  assert.ok(press('Unidentified', { code: 'KeyI' }));
+  assert.ok(press('q'));
+  assert.deepEqual(shortcuts, ['B', 'K', 'I', 'Q']);
+  bag.open = true;
+  assert.ok(press('b', { repeat: true }));
+  assert.ok(press('b', { ctrlKey: true }));
+  assert.ok(bag.open);
+  assert.ok(press('B'));
+  assert.ok(!bag.open);
+  inspector.open = true;
+  assert.ok(press('k'));
+  assert.ok(book.hidden && inspector.open);
+  assert.ok(press('K'));
+  assert.ok(!inspector.open);
+  inspector.open = true;
+  book.hidden = false;
+  assert.ok(press('i'));
+  assert.ok(!inspector.open);
 });
 
 test('bestiary stores first decoded forms, not pending entries or txids, and restores them', () => {
@@ -133,6 +220,13 @@ test('NetCraft initializes socket settings, touch controls and loading state bef
   runInNewContext(script, context);
   const updates = [];
   context.location = { origin: 'https://cashcraft.test' };
+  const keys = [];
+  context.Module.gameShortcut = key => keys.push(key);
+  const shortcut = { type: 'netcraft-shortcut', key: 'b' };
+  window.listeners.message({ source: {}, origin: context.location.origin, data: shortcut });
+  window.listeners.message({ source: parent, origin: 'https://other.test', data: shortcut });
+  window.listeners.message({ source: parent, origin: context.location.origin, data: shortcut });
+  assert.deepEqual(keys, ['b']);
   const appearance = { type: 'netcraft-appearance', outfit: 0, chevron: true, crown: 2 };
   $('appearance-hud').hidden = true;
   window.listeners.message({ source: parent, origin: 'https://other.test', data: appearance });
