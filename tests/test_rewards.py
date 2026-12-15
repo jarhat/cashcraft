@@ -57,7 +57,7 @@ class RewardTests(unittest.TestCase):
 
         def result(index, outputs):
             key = keys[index]
-            return {"id": key, "result": {"txid": key, "vout": outputs}}
+            return {"id": key, "result": {"txid": key, "vout": [{"value": 0.00000001, **out} for out in outputs]}}
 
         client = TestClient(backend.app)
         headers = {"Authorization": "Bearer test-secret"}
@@ -69,13 +69,38 @@ class RewardTests(unittest.TestCase):
             post.return_value.json.return_value = [result(2, [token, nft]), result(0, [{}])]
             response = client.get(path, headers=headers)
             rpc.assert_called_once_with("getrawmempool", [True])
-            self.assertEqual(response.text, f"{keys[0]},240,bch\n{keys[1]},241,unknown\n{keys[2]},242,nft\n")
+            self.assertEqual(response.text, f"{keys[0]},240,bch,1,-\n{keys[1]},241,unknown\n{keys[2]},242,nft,2,{'e' * 64}\n")
             post.return_value.json.return_value = [result(1, [{}, token])]
-            self.assertIn(f"{keys[1]},241,token\n", client.get(path, headers=headers).text)
+            self.assertIn(f"{keys[1]},241,token,2,{'e' * 64}\n", client.get(path, headers=headers).text)
             self.assertEqual([req["params"] for req in post.call_args.kwargs["json"]], [[keys[1], True]])
             entries.clear()
             self.assertEqual(client.get(path, headers=headers).text, "")
             self.assertFalse(backend._mob_kinds)
+
+    def test_mob_inspector_preserves_all_outputs_and_selects_category_independent_of_order(self):
+        key = "a" * 64
+        outputs = [
+            {"value": 0.00999999, "tokenData": {"category": "f" * 64, "nft": {"commitment": "ff"}}},
+            {"value": 0.00000001, "tokenData": {"category": "b" * 64, "nft": {}}},
+            {"value": 1, "tokenData": {"category": "0" * 64, "amount": "10"}},
+        ]
+        tx = {"txid": key, "vin": [{"vout": 2}], "vout": outputs, "hex": "0123"}
+        expected = ("nft", 101000000, "b" * 64)
+        self.assertEqual(backend._mob_outputs(key, tx), expected)
+        outputs.reverse()
+        self.assertEqual(backend._mob_outputs(key, tx), expected)
+        client = TestClient(backend.app)
+        with patch.object(backend, "_mob_kinds", {key: expected}), patch.object(backend, "bch_rpc", return_value=tx) as rpc:
+            path = "/api/netcraft/transaction/"
+            self.assertEqual(client.get(path + "0" * 64).status_code, 404)
+            rpc.assert_not_called()
+            data = client.get(path + key).json()
+            self.assertEqual(data["totalBCH"], "1.01000000")
+            self.assertEqual(data["transaction"], tx)
+            self.assertEqual(data["category"], "b" * 64)
+        outputs.append({"value": 0.000000001})
+        with self.assertRaises(ValueError):
+            backend._mob_outputs(key, tx)
 
     def test_netcraft_tip_returns_only_synced_chain_tip_to_authenticated_server(self):
         client = TestClient(backend.app)

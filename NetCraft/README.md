@@ -271,25 +271,31 @@ changing the client, rebuild the WASM files in `NETCRAFT_BUILD_PATH`; restarting
 only the server does not update the browser client.
 
 The server simulates sheep-like animals for mempool transactions near active
-players. At night they become upright zombies that pursue and attack nearby
+players. At night they become monsters that pursue and attack nearby
 players, climbing and descending one-block steps; at daybreak they become
-passive animals again. Within 12 blocks, a second line above each transaction
-mob shows its nighttime form, serialized size in bytes and output type alongside
-the shortened transaction ID. Ordinary BCH transactions under 500 bytes become
-Zombies, 500–3,999 bytes become brick Brutes, and 4,000 bytes or more become
-stone Golems. Fungible CashToken outputs override size with a floating green
-Wraith. Any NFT output takes priority and produces a crowned purple Regent.
-`Unknown` means output decoding is pending or unavailable; the size-based form
-is used until the next successful lookup. Input-only token burns are not
-identified. All forms use the same combat rules.
+passive animals again. For ordinary BCH, the **sum of all outputs, including
+change**, determines the form: under 0.01 BCH becomes a six-legged Skitter,
+0.01 to under 1 BCH a brick Brute, and 1 BCH or more a stone Golem.
+A CashToken output overrides the value tier. The category hash consistently
+selects a Wraith, Regent, Bat or Skitter. For multiple categories, the first
+in hexadecimal order wins, preferring NFT categories. Input-only burns are not
+identified. While decoding is pending (`Unknown`), byte size selects a Zombie,
+Brute or Golem. All forms use the same combat rules.
+
+Within 12 blocks, labels show the shortened transaction ID, nighttime form,
+size and decoded value. Aim at a transaction animal or monster in the browser
+to see the full txid, then press **I** or tap the prompt to inspect all inputs,
+outputs, token data, metadata and raw transaction hex. The inspector looks up
+live mempool transactions only. Deploy the backend, Rust server and rebuilt
+WASM client together.
 
 Aim and use the mining
-button or left click to hit a nearby zombie with the pickaxe. The three-segment
+button or left click to hit a nearby monster with the pickaxe. The three-segment
 bar beside its name shows remaining health. Three hits, shared across attackers,
 restore it to animal form for the rest of the night. Health resets at dawn.
 Each player starts with 10 lives, shown
 as hearts at the bottom center of the screen, and can
-lose one every two seconds to zombie attacks. After the last life is lost, the
+lose one every two seconds to monster attacks. After the last life is lost, the
 player respawns at spawn with 10 lives. When the sky island plaza is installed,
 wildlife and transaction animals spawn on it while players are nearby. Movement and attacks are
 shared by the server and follow terrain and block edits. Separate, sparse wildlife
