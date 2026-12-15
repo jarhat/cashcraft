@@ -352,6 +352,12 @@ Clearing site storage loses access; the guest ID is not an authenticated
 wallet account. Never share it. Legacy clients without an ID (including bots)
 keep per-connection inventory.
 
+At spawn, aim at the chest at `(3, 181, -3)` and press **B**, tap **Bag** or
+right-click. **Shared chest** appears first in the Bag. If you only see
+regular inventory, move closer, aim at the chest itself and choose **Refresh**.
+Close chat before using shortcuts. If the Bag button never appears in
+multiplayer, check that the server and mounted browser build are both current.
+
 * **Carried** blocks supply crafting and building. Use the Bag's quick belt
   menus to swap carried blocks into slots **1–9**, then press the number to
   select one. Empty slots compact and the order resets on reconnect.

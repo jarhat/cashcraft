@@ -3364,6 +3364,20 @@ static bool open_bag(bool station_only) {
     return true;
 }
 
+EMSCRIPTEN_KEEPALIVE void netcraft_shortcut(int key) {
+    if (g->typing) return;
+    if (key == 'B') {
+        if (!open_bag(false)) add_message("Bag is available when connected to the server.");
+    } else if (key == 'I' || key == 'K') {
+        if (key == 'I' && !EM_ASM_INT(return Module.inspectMob();)) {
+            add_message("Aim at a transaction creature to inspect it.");
+            return;
+        }
+        if (key == 'K') EM_ASM(Module.openBestiary(););
+        release_game_controls();
+    }
+}
+
 EMSCRIPTEN_KEEPALIVE void netcraft_survival(const char *command) {
     if (!online_ready || g->mode != MODE_ONLINE || g->typing) return;
     if (strcmp(command, "open") == 0) {
@@ -3596,23 +3610,6 @@ void on_key(GLFWwindow *window, int key, int scancode, int action, int mods) {
     if (action != GLFW_PRESS) {
         return;
     }
-#ifdef __EMSCRIPTEN__
-    if (!g->typing && !control && !super && !(mods & GLFW_MOD_ALT)) {
-        if (key == 'B') {
-            if (!open_bag(false)) add_message("Bag is available when connected to the server.");
-            return;
-        }
-        if (key == 'I' || key == 'K') {
-            if (key == 'I' && !EM_ASM_INT(return Module.inspectMob();)) {
-                add_message("Aim at a transaction creature to inspect it.");
-                return;
-            }
-            if (key == 'K') EM_ASM(Module.openBestiary(););
-            release_game_controls();
-            return;
-        }
-    }
-#endif
     if (key == CRAFT_KEY_CROUCH && !g->typing) {
         if (super) {
             g->crouching = false;

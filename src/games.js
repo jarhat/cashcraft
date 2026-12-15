@@ -262,9 +262,22 @@ export function setupGames($, { translate, getRewardAddress = () => null, isWall
       frame.contentWindow?.postMessage({ type: 'netcraft-reward-address', address: address || '', pickaxe: connected && hasMinaPickaxe(), connected, guestId, embeddedSound: true }, '*');
     }
   };
-  const overlayDialogs = ['connection-dialog', 'notifications-dialog', 'funding-dialog', 'wiki-dialog', 'invite-dialog', 'ranking-dialog', 'game-guide', 'mining-prompt', 'game-receive-dialog', 'token-qr-dialog', 'craft-recipe'];
+  const overlayDialogs = ['connection-dialog', 'notifications-dialog', 'funding-dialog', 'wiki-dialog', 'invite-dialog', 'ranking-dialog', 'game-guide', 'mining-prompt', 'game-receive-dialog', 'game-send-dialog', 'token-qr-dialog', 'craft-recipe'];
   const canFocusGame = () => dialog.open && !dialog.hidden && activeGame &&
     !overlayDialogs.some((id) => $(id).open);
+  // Toolbar clicks can leave keyboard focus outside the sandboxed game.
+  document.addEventListener('keydown', (event) => {
+    if (activeGame !== 'netcraft' || !canFocusGame() || event.defaultPrevented ||
+        event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    const target = event.target;
+    if (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]')) return;
+    if (target !== document.body && !dialog.contains(target) && !toolbar.contains(target)) return;
+    const key = /^Key[BIK]$/.test(event.code) ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
+    if (!['b', 'i', 'k'].includes(key)) return;
+    event.preventDefault();
+    frame.focus({ preventScroll: true });
+    frame.contentWindow?.postMessage({ type: 'netcraft-shortcut', key }, '*');
+  });
   frame.addEventListener('load', () => {
     walletProof = null;
     if (activeGame) document.documentElement.classList.remove('game-link-loading');

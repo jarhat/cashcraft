@@ -1643,6 +1643,9 @@
           add(body, 'div', `Here: ${here || '…'} · Home: ${home || 'not marked'}`);
           if (station === 53) button(body, 'Mark this workbench as home', () => command('home,' + coords));
           else if (station !== 14) add(body, 'p', 'Right-click a nearby chest or workbench, or aim at it and open Bag.');
+          if (station === 14) {
+            transfers();
+          }
           belt();
           crafting();
           add(body, 'h3', 'Tools · bonus natural drops');
@@ -1656,13 +1659,16 @@
               () => command('equip,' + (equipped === id ? 0 : id))).disabled = !n;
             if (n < 64) button(row, 'Repair · 2 stone + plank', () => command('repair,' + id));
           });
+          if (station !== 14) transfers();
+        }
+        function transfers() {
+          if (station === 14) list('Shared chest', chest, 'take', 32);
           add(body, 'p', 'Death loses carried items. Packed stacks and tools are safe. Chests are public.');
           button(body, `Move: ${amount} ⇄`, () => {
             amount = amount === 'one' ? 'stack' : amount === 'stack' ? 'half' : 'one';
             render();
           });
           add(body, 'span', ' Shift-click to move a stack.');
-          if (station === 14) list('Shared chest', chest, 'take', 32);
           list('Carried', carried, 'pack');
           list('Backpack', pack, 'unpack', 16);
         }
@@ -1717,21 +1723,33 @@
         const bag = document.getElementById('survival');
         const inspector = document.getElementById('mob-inspector');
         const book = document.getElementById('mob-book');
+        Module.gameShortcut = function(key) {
+          if (!Module.gameReady || !['b', 'i', 'k'].includes(key) || Module._is_typing()) return false;
+          if (bag.open || inspector.open) {
+            if (bag.open && key === 'b') bag.close();
+            else if (inspector.open && key === (book.hidden ? 'k' : 'i')) inspector.close();
+            else if (inspector.open && key === 'k') Module.openBestiary();
+          } else {
+            Module.ccall('netcraft_shortcut', null, ['number'], [key.toUpperCase().charCodeAt(0)]);
+          }
+          return true;
+        };
         // GLFW listens on window in capture phase, before dialog handlers.
         // Let keyup through so held movement keys can still be released.
         window.addEventListener('keydown', e => {
           const dialog = bag.open ? bag : inspector.open ? inspector : null;
-          if (!dialog) return;
-          e.stopImmediatePropagation();
+          if (dialog) e.stopImmediatePropagation();
           if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-          const key = e.key.toLowerCase();
-          const toggle = dialog === bag ? 'b' : book.hidden ? 'k' : 'i';
-          if (key === toggle || key === 'escape') {
+          if (dialog && e.key === 'Escape') {
             e.preventDefault();
             if (!e.repeat) dialog.close();
-          } else if (dialog === inspector && key === 'k' && !e.repeat) {
+            return;
+          }
+          if (e.target?.isContentEditable || e.target?.matches?.('input, textarea')) return;
+          const key = /^Key[BIK]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
+          if (!e.repeat && Module.gameShortcut(key)) {
+            if (!dialog) e.stopImmediatePropagation();
             e.preventDefault();
-            Module.openBestiary();
           }
         }, true);
         window.addEventListener('keypress', e => {
@@ -1821,6 +1839,10 @@
         };
         window.addEventListener('message', function(event) {
           if (event.source !== window.parent || !event.data) return;
+          if (event.data.type === 'netcraft-shortcut' && event.origin === location.origin) {
+            Module.gameShortcut(event.data.key);
+            return;
+          }
           if (event.data.type === 'netcraft-bestiary' && event.origin === location.origin) {
             Module.restoreBestiary(event.data.entries);
             return;

@@ -72,6 +72,7 @@ test('Bag sends shaped recipes and scoped chest actions without minting local it
   assert.equal(sent.pop(), 'belt,8,0');
   Module.survivalPacket('station,14,-2,200,8,5:1');
   Module.survivalPacket('items,8:4,,-1,-1,0');
+  assert.equal(nodes().find(el => el.tag === 'h3').textContent, 'Shared chest · 1/32');
   find('Store').click();
   find('Take').click();
   assert.deepEqual(sent, ['open', 'craft,5:0:0:0', 'put,8,1,-2,200,8', 'take,5,1,-2,200,8']);
@@ -94,8 +95,18 @@ test('modal shortcuts run before GLFW and ignore repeats and browser shortcuts',
   const bag = dialog(), inspector = dialog(), book = { hidden: false };
   const elements = { survival: bag, 'mob-inspector': inspector, 'mob-book': book };
   const handlers = {};
+  const shortcuts = [];
+  let typing = false;
+  const Module = {
+    openBestiary() { book.hidden = true; },
+    _is_typing() { return typing; },
+    ccall(name, _result, _types, [code]) {
+      assert.equal(name, 'netcraft_shortcut');
+      shortcuts.push(String.fromCharCode(code));
+    }
+  };
   runInNewContext(script.slice(start, script.indexOf('})();', start) + 5), {
-    Module: { openBestiary() { book.hidden = true; } },
+    Module,
     window: { addEventListener(type, fn, capture) { if (capture) handlers[type] = fn; } },
     document: { getElementById: id => elements[id] }
   });
@@ -105,6 +116,16 @@ test('modal shortcuts run before GLFW and ignore repeats and browser shortcuts',
     return stopped;
   }
   assert.equal(press('b'), false);
+  Module.gameReady = true;
+  typing = true;
+  assert.equal(press('b'), false);
+  typing = false;
+  assert.equal(press('k', { metaKey: true }), false);
+  assert.equal(press('i', { repeat: true }), false);
+  assert.ok(press('b'));
+  assert.ok(press('K'));
+  assert.ok(press('Unidentified', { code: 'KeyI' }));
+  assert.deepEqual(shortcuts, ['B', 'K', 'I']);
   bag.open = true;
   assert.ok(press('b', { repeat: true }));
   assert.ok(press('b', { ctrlKey: true }));
@@ -198,6 +219,13 @@ test('NetCraft initializes socket settings, touch controls and loading state bef
   runInNewContext(script, context);
   const updates = [];
   context.location = { origin: 'https://cashcraft.test' };
+  const keys = [];
+  context.Module.gameShortcut = key => keys.push(key);
+  const shortcut = { type: 'netcraft-shortcut', key: 'b' };
+  window.listeners.message({ source: {}, origin: context.location.origin, data: shortcut });
+  window.listeners.message({ source: parent, origin: 'https://other.test', data: shortcut });
+  window.listeners.message({ source: parent, origin: context.location.origin, data: shortcut });
+  assert.deepEqual(keys, ['b']);
   const appearance = { type: 'netcraft-appearance', outfit: 0, chevron: true, crown: 2 };
   $('appearance-hud').hidden = true;
   window.listeners.message({ source: parent, origin: 'https://other.test', data: appearance });
