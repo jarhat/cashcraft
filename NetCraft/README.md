@@ -34,7 +34,8 @@ and also natively, as with the original Craft:
   openings in the bedrock into caverns with animated water and lava streams.
   Shafts in the cavern floor expose a deeper, lethal lava layer.
 * Spawn in the jungle near the western desert and its palm trees. Two large
-  valley lakes provide swimming and browser splash sounds.
+  valley lakes have irregular shores, deep sandy basins and banks that
+  blend into the surrounding hills. Swimming includes browser splash sounds.
 * World changes persisted in a sqlite3 database.
 * Multiplayer support!
 

@@ -2670,6 +2670,14 @@ mod tests {
         let bank = terrain.chunk(3, 0);
         assert!((top + 1..=200).any(|y| bank.get(&(104, y, 0)).is_some()));
 
+        // Opposite shores at equal radius should not form a perfect circle.
+        let south = terrain.chunk(2, 1);
+        let north_shore = terrain.chunk(2, -2);
+        assert!((35..=40).any(|r| {
+            (south.get(&(80, top, r)) == Some(&12)) !=
+                (north_shore.get(&(80, top, -r)) == Some(&12))
+        }));
+
         let north = terrain.chunk(-2, 3);
         assert!((32..=180).filter(|&y| north.get(&(-42, y, 119)) == Some(&12)).count() >= 8);
     }

@@ -92,18 +92,36 @@ static int terrain_height(int x, int z) {
 
 static const int lake_level = 43;
 
+static float lake_radius(int x, int z) {
+    float east_x = (float)x - 80, east_z = z;
+    float north_x = ((float)x + 42) * 1.15f, north_z = (float)z - 119;
+    float distance2 = fminf(east_x * east_x + east_z * east_z,
+                            north_x * north_x + north_z * north_z);
+    if (distance2 >= 60 * 60) return 60;
+
+    // Vary the shoreline, fading the displacement at the deep center and dry rim.
+    float radius = sqrtf(distance2);
+    float influence = fminf(1, fminf(radius / 24, (60 - radius) / 16));
+    float shore = simplex2(x * .045f, z * .045f, 3, .5f, 2);
+    return radius + (shore - .5f) * 7 * influence;
+}
+
 int world_surface(int x, int z, Biome *biome, int *water) {
-    int h = terrain_height(x, z);
     *biome = biome_at_pos(x, z);
     static const int canopy[] = {7, 20, 53, 29};
     int max_h = WORLD_MAX_Y - 32 - canopy[*biome];
-    float radius = fminf(hypotf((float)x - 80.0f, (float)z),
-        hypotf(((float)x + 42.0f) * 1.15f, (float)z - 119.0f));
+    float radius = lake_radius(x, z);
+    int h;
     if (radius < 60.0f) {
-        // An enclosed basin, with a dry lip before blending back into the biome.
         float basin = lake_level - 11.0f + 15.0f * radius * radius / (44.0f * 44.0f);
-        float blend = radius <= 44.0f ? 1.0f : (60.0f - radius) / 16.0f;
-        h = (int)roundf((basin - 31.0f) * blend + h * (1.0f - blend));
+        if (radius > 44.0f) {
+            float t = (radius - 44.0f) / 16.0f;
+            float blend = t * t * (3 - 2 * t);
+            basin += (31 + terrain_height(x, z) - basin) * blend;
+        }
+        h = (int)roundf(basin) - 31;
+    } else {
+        h = terrain_height(x, z);
     }
     if (h < 1) h = 1;
     if (h > max_h) h = max_h;
