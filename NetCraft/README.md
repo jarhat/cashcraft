@@ -273,7 +273,17 @@ only the server does not update the browser client.
 The server simulates sheep-like animals for mempool transactions near active
 players. At night they become upright zombies that pursue and attack nearby
 players, climbing and descending one-block steps; at daybreak they become
-passive animals again. Aim and use the mining
+passive animals again. Within 12 blocks, a second line above each transaction
+mob shows its nighttime form, serialized size in bytes and output type alongside
+the shortened transaction ID. Ordinary BCH transactions under 500 bytes become
+Zombies, 500–3,999 bytes become brick Brutes, and 4,000 bytes or more become
+stone Golems. Fungible CashToken outputs override size with a floating green
+Wraith. Any NFT output takes priority and produces a crowned purple Regent.
+`Unknown` means output decoding is pending or unavailable; the size-based form
+is used until the next successful lookup. Input-only token burns are not
+identified. All forms use the same combat rules.
+
+Aim and use the mining
 button or left click to hit a nearby zombie with the pickaxe. The three-segment
 bar beside its name shows remaining health. Three hits, shared across attackers,
 restore it to animal form for the rest of the night. Health resets at dawn.

@@ -7,6 +7,12 @@ static double now;
 double glfwGetTime(void) { return now; }
 
 int main(void) {
+    assert(transaction_monster(499, "bch") == ZOMBIE);
+    assert(transaction_monster(500, "bch") == BRUTE);
+    assert(transaction_monster(3999, "unknown") == BRUTE);
+    assert(transaction_monster(4000, "bch") == GOLEM);
+    assert(transaction_monster(5000, "token") == WRAITH);
+    assert(transaction_monster(300, "nft") == REGENT);
     float distance;
     animals_update(1, 0, 0, -3, 0, "aaaaaa...aaaaaa", false, 0, 3);
     animals_update(2, 0, 0, -2, 0, "bbbbbb...bbbbbb", true, 0, 0);

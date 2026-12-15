@@ -4148,6 +4148,11 @@ void parse_buffer(char *buffer, int len) {
         if (line[0] == 'M' && sscanf(line, "MD,%u", &animal_id) == 1) {
             animals_remove(animal_id);
         }
+        unsigned int tx_bytes;
+        char tx_kind[8];
+        if (line[0] == 'M' && sscanf(line, "MT,%u,%u,%7s", &animal_id, &tx_bytes, tx_kind) == 3) {
+            animals_transaction(animal_id, tx_bytes, tx_kind);
+        }
         if (!strcmp(line, "WA,0") || !strcmp(line, "WA,1")) {
             set_admin_tools(line[3] == '1');
         }
