@@ -508,6 +508,7 @@ fn animal_surface(
     db: &Connection,
     x: i32,
     z: i32,
+    ceiling: i32,
 ) -> rusqlite::Result<Option<(i32, i32)>> {
     if x.abs() >= MAX_COORD || z.abs() >= MAX_COORD {
         return Ok(None);
@@ -523,7 +524,8 @@ fn animal_surface(
         let (y, w) = row?;
         edits.insert(y, w);
     }
-    for y in (1..=254).rev() {
+    let ceiling = ceiling.min(254);
+    for y in (1..=ceiling + 2).rev() {
         let w = edits
             .get(&y)
             .copied()
@@ -531,7 +533,7 @@ fn animal_surface(
         if w == 0 || w == 16 || (17..=23).contains(&w) {
             continue;
         }
-        return Ok(Some((y, w)));
+        return Ok((y <= ceiling).then_some((y, w)));
     }
     Ok(None)
 }
@@ -540,8 +542,8 @@ fn walkable_surface(w: i32) -> bool {
     matches!(w, 1 | 2 | 6 | 7 | 9 | 11)
 }
 
-fn animal_ground(terrain: &Terrain, db: &Connection, x: i32, z: i32) -> rusqlite::Result<Option<i32>> {
-    Ok(animal_surface(terrain, db, x, z)?
+fn animal_ground(terrain: &Terrain, db: &Connection, x: i32, z: i32, ceiling: i32) -> rusqlite::Result<Option<i32>> {
+    Ok(animal_surface(terrain, db, x, z, ceiling)?
         .and_then(|(y, w)| walkable_surface(w).then_some(y)))
 }
 
@@ -693,7 +695,7 @@ fn move_animal(
             return Ok(true);
         }
     }
-    if let Some(y) = animal_ground(terrain, db, x.round() as i32, z.round() as i32)? {
+    if let Some(y) = animal_ground(terrain, db, x.round() as i32, z.round() as i32, animal.y as i32 + 4)? {
         let feet = f64::from(y) + 0.5;
         if (feet - animal.y).abs() <= 1.0 {
             (animal.x, animal.y, animal.z) = (x, feet, z);
@@ -844,6 +846,10 @@ fn wildlife_species(biome: u32, choice: u32) -> Species {
     }
 }
 
+fn nearby_plaza(plaza: Option<[f64; 5]>, player: [f64; 5]) -> Option<[f64; 5]> {
+    plaza.filter(|p| (player[0] - p[0]).hypot(player[2] - p[2]) < 24.0 && player[1] >= p[1] - 6.0)
+}
+
 fn spawn_wildlife(
     state: &mut State, terrain: &Terrain, positions: &[[f64; 5]], plaza: Option<[f64; 5]>,
 ) -> rusqlite::Result<()> {
@@ -853,7 +859,7 @@ fn spawn_wildlife(
     }
     let tick = state.animal_tick / 4;
     let explorer = positions[(tick.saturating_sub(1) / 3) as usize % positions.len()];
-    let plaza = plaza.filter(|p| (explorer[0] - p[0]).hypot(explorer[2] - p[2]) < 48.0);
+    let plaza = nearby_plaza(plaza, explorer);
     let player = plaza.unwrap_or(explorer);
     let kind = match tick % 3 {
         2 => Some(Species::Bird),
@@ -865,7 +871,7 @@ fn spawn_wildlife(
         (Some(Species::Fish), false) => (10.0, 8.0),
         (Some(Species::Bird), _) => (12.0, 16.0),
         (_, true) => (10.0, 8.0),
-        _ => (26.0, 52.0),
+        _ => (14.0, 10.0),
     };
     let habitat = kind.and_then(Species::habitat);
     for attempt in 0..3 {
@@ -889,7 +895,7 @@ fn spawn_wildlife(
             }
             (PARK_FLOOR + 1, WATER)
         } else {
-            let Some(surface) = animal_surface(terrain, &state.db, x, z)? else { continue };
+            let Some(surface) = animal_surface(terrain, &state.db, x, z, player[1] as i32 + 12)? else { continue };
             surface
         };
         if (player[1] - f64::from(y) - 2.0).abs() > 12.0 || (plaza.is_some() && y < PARK_FLOOR) {
@@ -959,12 +965,9 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
         let before = (animal.x, animal.y, animal.z, animal.heading, animal.health);
         let stats = mob_stats(mempool, &animal.txid, seconds);
         let speed = f64::from(stats.speed) / 100.0;
-        let tiger = matches!(animal.wildlife, Some((Species::Tiger, _, _)));
-        let target = if tiger || (animal.wildlife.is_none() && night && animal.health > 0) {
+        let target = if animal.wildlife.is_none() && night && animal.health > 0 {
             positions
                 .iter()
-                .filter(|p| !tiger || ((p[0] - animal.x).hypot(p[2] - animal.z) < 6.0 &&
-                    (p[1] - 1.5 - animal.y).abs() < 1.5))
                 .min_by(|a, b| {
                     let distance = |p: &&[f64; 5]| {
                         (p[0] - animal.x).powi(2)
@@ -1039,8 +1042,7 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
 
     {
         let attackers: Vec<_> = state.animals.iter()
-            .filter(|a| matches!(a.wildlife, Some((Species::Tiger, _, _))) ||
-                (a.wildlife.is_none() && night && a.health > 0))
+            .filter(|a| a.wildlife.is_none() && night && a.health > 0)
             .map(|a| (a.x, a.y, a.z, mob_stats(&state.mempool, &a.txid, seconds).damage))
             .collect();
         let mut hit = Vec::new();
@@ -1061,6 +1063,7 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
                         &state.db,
                         ((x + ax) / 2.0).round() as i32,
                         ((z + az) / 2.0).round() as i32,
+                        ay as i32 + 4,
                     )?
                     .is_some_and(|ground| f64::from(ground) <= ay.floor())
                 {
@@ -1080,12 +1083,6 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
 
     let plaza = plaza_spawn(&state.db)?;
     spawn_wildlife(&mut state, terrain, &positions, plaza)?;
-    // Don't repeatedly spawn and despawn the island herd while everyone is away.
-    if plaza.is_some_and(|p| !positions.iter().any(|pos|
-        (pos[0] - p[0]).hypot(pos[2] - p[2]) < 48.0)) {
-        stream::sync_animals(&mut state, &updates);
-        return Ok(());
-    }
     let active: HashSet<_> = state.animals.iter().filter(|a| a.wildlife.is_none())
         .map(|a| a.txid.as_str()).collect();
     if !positions.is_empty() && active.len() < state.mempool.len() {
@@ -1097,7 +1094,9 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
             .cloned()
             .collect();
         for (index, txid) in missing.into_iter().enumerate() {
-            let p = plaza.unwrap_or(positions[(tick as usize + index) % positions.len()]);
+            let explorer = positions[(tick as usize + index) % positions.len()];
+            let plaza = nearby_plaza(plaza, explorer);
+            let p = plaza.unwrap_or(explorer);
             let id = state.next_animal_id;
             let angle = ((tick * 7 + u64::from(id) * 13 + index as u64) % 32) as f64
                 * std::f64::consts::TAU
@@ -1106,8 +1105,8 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
                 else { 12.0 + 4.0 * (((id - 1) / 32) % 9) as f64 };
             let x = (p[0] + angle.cos() * radius).round() as i32;
             let z = (p[2] + angle.sin() * radius).round() as i32;
-            if let Some(y) = animal_ground(terrain, &state.db, x, z)? {
-                if plaza.is_some() && y < PARK_FLOOR {
+            if let Some(y) = animal_ground(terrain, &state.db, x, z, p[1] as i32 + 12)? {
+                if (plaza.is_some() && y < PARK_FLOOR) || (p[1] - f64::from(y)).abs() > 26.0 {
                     continue;
                 }
                 state.next_animal_id = state.next_animal_id.wrapping_add(1).max(1);
@@ -3806,14 +3805,14 @@ mod tests {
             .execute("INSERT INTO block (p,q,x,y,z,w) VALUES (0,0,0,200,0,6)", [])
             .unwrap();
         assert_eq!(
-            animal_ground(terrain, &state.db, 0, 0).unwrap(),
+            animal_ground(terrain, &state.db, 0, 0, 254).unwrap(),
             Some(200)
         );
         state
             .db
             .execute("INSERT INTO block (p,q,x,y,z,w) VALUES (0,0,0,201,0,8)", [])
             .unwrap();
-        assert_eq!(animal_ground(terrain, &state.db, 0, 0).unwrap(), None);
+        assert_eq!(animal_ground(terrain, &state.db, 0, 0, 254).unwrap(), None);
     }
 
     #[test]
@@ -3874,6 +3873,43 @@ mod tests {
         assert!(state.animals.iter().any(|a| a.wildlife.is_none()));
         assert!(state.animals.iter().any(|a| a.wildlife.is_some()));
         assert!(state.animals.iter().all(|a| a.y == 180.5 && a.x.abs() <= 12.0 && a.z.abs() <= 12.0));
+    }
+
+    #[test]
+    fn explorers_get_animals_below_sky_islands_even_with_a_plaza() {
+        for at_spawn in [true, false] {
+            let (server, _first, _second) = setup();
+            {
+                let mut state = server.state.lock().unwrap();
+                for (id, player) in &mut state.players {
+                    player.position = if at_spawn && *id == 1 {
+                        [0.0, 182.0, 0.0, 0.0, 0.0]
+                    } else {
+                        [200.0, 122.0, 0.0, 0.0, 0.0]
+                    };
+                }
+                for id in 0..4 {
+                    state.mempool.insert(format!("{id:064x}"), None);
+                }
+                for (center, y) in [(0, 180), (200, 120), (200, 180)] {
+                    for x in center-15..=center+15 {
+                        for z in -15..=15 {
+                            state.db.execute("INSERT INTO block VALUES (?,?,?,?,?,6)",
+                                params![chunked(x), chunked(z), x, y, z]).unwrap();
+                        }
+                    }
+                }
+            }
+            for _ in 0..24 {
+                update_animals_at(&server, 300).unwrap();
+            }
+            let state = server.state.lock().unwrap();
+            assert!(plaza_spawn(&state.db).unwrap().is_some());
+            for wild in [true, false] {
+                assert!(state.animals.iter().any(|a| a.x > 170.0 && a.y < 130.0 && a.wildlife.is_some() == wild));
+                assert_eq!(state.animals.iter().any(|a| a.x < 30.0 && a.wildlife.is_some() == wild), at_spawn);
+            }
+        }
     }
 
     #[test]
@@ -4189,7 +4225,7 @@ mod tests {
         let (server, _, _) = setup();
         let terrain = &server.terrain;
         let mut state = server.state.lock().unwrap();
-        let (surface, _) = animal_surface(terrain, &state.db, 80, 0).unwrap().unwrap();
+        let (surface, _) = animal_surface(terrain, &state.db, 80, 0, 254).unwrap().unwrap();
         state.animal_tick = 12;
         spawn_wildlife(&mut state, terrain, &[[80.0, f64::from(surface + 2), 0.0, 0.0, 0.0]], None).unwrap();
         let mut fish = state.animals[0].clone();
@@ -4204,7 +4240,7 @@ mod tests {
     }
 
     #[test]
-    fn wildlife_stays_wild_and_only_tigers_attack_in_daylight() {
+    fn wildlife_including_tigers_is_passive_day_and_night() {
         let (server, first, _) = setup();
         {
             let mut state = server.state.lock().unwrap();
@@ -4225,7 +4261,8 @@ mod tests {
         update_animals_at(&server, 0).unwrap();
         let messages = String::from_utf8(first.try_iter().flatten().collect()).unwrap();
         assert!(messages.contains(",-,0,1\n"));
-        assert!(messages.contains("HP,9\n"));
+        assert!(!messages.contains("HP,9\n"));
+        assert_eq!(server.state.lock().unwrap().players[&1].lives, PLAYER_LIVES);
         assert_eq!(server.state.lock().unwrap().animals[0].wildlife, Some((Species::Tiger, 0, 0)));
     }
 

@@ -84,16 +84,28 @@ test('Bag sends shaped recipes and scoped chest actions without minting local it
   find('Store').click();
   find('Unpack').click();
   assert.deepEqual(sent.slice(-4), ['pack,8,3', 'put,8,1,-2,200,8', 'put,8,5,-2,200,8', 'unpack,8,31']);
+  Module.survivalPacket('station,53,1,200,0,');
+  Module.survivalPacket('items,5:1;8:4,,-1,-1,0');
+  const bench = nodes().find(el => el['aria-label'] === 'Fill from recipe');
+  bench.selectedIndex = 2;
+  bench.onchange();
+  assert.ok(nodes().some(el => el['aria-label'] === 'Ingredient 9'));
+  find('Craft Plank × 2').click();
+  assert.equal(sent.pop(), 'craft,5:0:8:0');
   Module.survivalPacket('reset');
   assert.equal(getElementById('survival').open, false);
   assert.equal(getElementById('survival-open').hidden, true);
+  Module.openSurvival();
+  assert.equal(find('Log × 1'), undefined);
 });
 
 test('modal shortcuts run before GLFW and ignore repeats and browser shortcuts', () => {
   const start = script.lastIndexOf('(function()', script.indexOf("const bag = document.getElementById('survival')"));
-  const dialog = () => ({ open: false, close() { this.open = false; } });
+  const dialog = () => ({ open: false, addEventListener() {}, close() { this.open = false; } });
   const bag = dialog(), inspector = dialog(), book = { hidden: false };
-  const elements = { survival: bag, 'mob-inspector': inspector, 'mob-book': book };
+  let focused = false, resumed = 0;
+  const canvas = { focus() { focused = true; } };
+  const elements = { survival: bag, 'mob-inspector': inspector, 'mob-book': book, canvas };
   const handlers = {};
   const shortcuts = [];
   let typing = false;
@@ -101,6 +113,7 @@ test('modal shortcuts run before GLFW and ignore repeats and browser shortcuts',
     openBestiary() { book.hidden = true; },
     _is_typing() { return typing; },
     ccall(name, _result, _types, [code]) {
+      if (name === 'netcraft_resume_game') { resumed++; return; }
       assert.equal(name, 'netcraft_shortcut');
       shortcuts.push(String.fromCharCode(code));
     }
@@ -108,7 +121,7 @@ test('modal shortcuts run before GLFW and ignore repeats and browser shortcuts',
   runInNewContext(script.slice(start, script.indexOf('})();', start) + 5), {
     Module,
     window: { addEventListener(type, fn, capture) { if (capture) handlers[type] = fn; } },
-    document: { getElementById: id => elements[id] }
+    document: { getElementById: id => elements[id], pointerLockElement: canvas }
   });
   function press(key, options) {
     let stopped = false;
@@ -127,12 +140,15 @@ test('modal shortcuts run before GLFW and ignore repeats and browser shortcuts',
   assert.ok(press('Unidentified', { code: 'KeyI' }));
   assert.ok(press('q'));
   assert.deepEqual(shortcuts, ['B', 'K', 'I', 'Q']);
+  Module.rememberGameFocus();
   bag.open = true;
   assert.ok(press('b', { repeat: true }));
   assert.ok(press('b', { ctrlKey: true }));
   assert.ok(bag.open);
   assert.ok(press('B'));
   assert.ok(!bag.open);
+  assert.ok(focused);
+  assert.equal(resumed, 1);
   inspector.open = true;
   assert.ok(press('k'));
   assert.ok(book.hidden && inspector.open);
@@ -397,6 +413,9 @@ test('game audio starts ambience from a gesture and mutes both ambience and effe
   assert.equal(music.paused, false);
   context.Module.playBlockSound(1);
   assert.equal(nodes.filter((node) => node === 'effect').length, 4);
+  context.Module.playGameSound('twang');
+  context.Module.playGameSound('pulse');
+  assert.equal(nodes.filter((node) => node === 'effect').length, 6);
   windowListeners.message({ source: parent, data: { type: 'netcraft-reward-address', address: '', embeddedSound: true } });
   assert.equal($('sound-toggle').hidden, true);
   windowListeners.message({ source: {}, data: { type: 'netcraft-set-sound', enabled: false } });

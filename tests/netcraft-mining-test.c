@@ -178,7 +178,7 @@ int main(void) {
     mining_start();
     now += 2;
     mining_tick();
-    assert(arrows == 1 && !is_mining());
+    assert(arrows == 1 && is_mining() && mined == before + 2);
     mining_stop();
     mining_start();
     assert(arrows == 2);
@@ -193,9 +193,13 @@ int main(void) {
     now += .2;
     mining_tick();
     assert(pulses == 2);
+    assert(mined == before + 2);
+    now += 1.8;
+    mining_tick();
+    assert(mined == before + 3);
     mining_stop();
     now += 1;
     mining_tick();
-    assert(pulses == 2 && mined == before + 1);
+    assert(pulses == 3 && mined == before + 3);
     return 0;
 }

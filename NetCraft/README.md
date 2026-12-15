@@ -285,11 +285,12 @@ changing the client, rebuild the WASM files in `NETCRAFT_BUILD_PATH`; restarting
 only the server does not update the browser client.
 
 The server simulates sheep-like animals for mempool transactions near active
-players. At night they become monsters that pursue and attack nearby
+players. At night they become zombies that pursue and attack nearby
 players, climbing and descending one-block steps; at daybreak they become
 passive animals again. For ordinary BCH, the **sum of all outputs, including
-change**, determines the form: under 0.01 BCH becomes a six-legged Skitter,
-0.01 to under 1 BCH a brick Brute, and 1 BCH or more a stone Golem.
+change**, determines the bestiary classification: under 0.01 BCH is Skitter,
+0.01 to under 1 BCH is Brute, and 1 BCH or more is Golem. These labels
+describe transaction traits; all hostile creatures use the same zombie model.
 A CashToken output overrides the value tier. The category hash consistently
 selects a Wraith, Regent, Bat or Skitter. For multiple categories, the first
 in hexadecimal order wins, preferring NFT categories. Input-only burns are not
@@ -310,7 +311,7 @@ five or more outputs increase size and speed. The server derives fee rate
 from BCHN's base fee divided by serialized size, not a wallet balance. At
 2 sat/B or more, creatures move faster; after 30 minutes in the pool they
 slow down. Transactions of at least 100 BCH, 50,000 bytes or 100 combined
-inputs and outputs spawn crowned bosses. These rules never change rewards.
+inputs and outputs spawn boss zombies. These rules never change rewards.
 
 Within 12 blocks, labels show the shortened transaction ID, nighttime form,
 size and decoded value. Aim at a transaction animal or monster in the browser
@@ -320,7 +321,8 @@ Press **K**, tap the book icon on touchscreens or choose **Bestiary** in the ins
 each decoded form you have aimed at, saved locally in this browser without
 transaction IDs. The inspector looks up live mempool transactions only.
 Press **I** again to close the inspector or **K** again to close the bestiary.
-**Esc** closes either view or the Bag. Click the world to resume mouse look.
+**Esc** closes either view or the Bag. Closing returns focus to the game
+and restores mouse look if it was active and the browser allows it.
 Deploy the backend, Rust server and rebuilt
 WASM client together.
 
@@ -330,20 +332,22 @@ touch action button. The bow sends one arcade arrow per press (3 points,
 24 blocks); the Gatling blaster repeats while held (1 point, 12 blocks).
 Both are available without crafting or ammo. They hit nighttime monsters
 and eligible opponents in active PvP or opposing-team Capture the Flag
-rounds, never wildlife or bystanders. Blocks stop shots. Switch back to
-the pickaxe to mine or hit a nearby monster. The segmented
+rounds, never wildlife or bystanders. Blocks stop shots. Hold the action
+button with any tool to mine a targeted block. The MINA mining speed bonus
+applies only to the pickaxe. The segmented
 bar beside its name shows remaining health (2–10 hits, shared across attackers).
 Depleting it restores animal form for the rest of the night. Health resets at dawn.
 Each player starts with 10 lives, shown
 as hearts at the bottom center of the screen, and can
 lose one every two seconds to monster attacks (two against bosses). After the last life is lost, the
 player respawns at spawn with 10 lives. When the sky island plaza is installed,
-wildlife and transaction animals spawn on it while players are nearby. Movement and attacks are
+wildlife and transaction animals spawn near explorers as well as on the
+plaza, including on terrain below floating islands. Movement and attacks are
 shared by the server and follow terrain and block edits. Separate, sparse wildlife
 includes rainforest monkeys and tigers, desert elephants and giraffes, temperate
 deer, and taiga foxes. Birds fly above the terrain and fish swim in lakes and
 plaza fountains. Draining their water removes the fish. Wildlife never becomes
-zombies; only tigers attack nearby players.
+zombies and stays passive day and night.
 Animals despawn when no
 players are nearby and are not persisted across server restarts.
 

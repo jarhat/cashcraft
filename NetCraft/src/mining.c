@@ -75,7 +75,7 @@ void mining_set_admin(bool enabled) {
 }
 
 bool is_mining() {
-    return action_tool == TOOL_PICKAXE && holding_mine_button && target_w != 0 && !attacking_animal;
+    return holding_mine_button && target_w != 0 && !attacking_animal;
 }
 
 ActionTool mining_tool(void) {
@@ -92,6 +92,8 @@ static void ranged_action(void) {
     if (now >= last_action && now - last_action < action_delay) return;
     last_action = now;
     action_delay = action_tool == TOOL_BOW ? .85 : .22;
+    mining_swing_started = now;
+    has_swung = true;
     on_ranged_action(action_tool);
 }
 
@@ -120,13 +122,10 @@ void mining_tick() {
     target_w = get_targeted_block(&target_x, &target_y, &target_z, &target_face);
 
     if (holding_mine_button) {
-        if (action_tool != TOOL_PICKAXE) {
-            if (action_tool == TOOL_GATLING) ranged_action();
-            return;
-        }
-        if (admin_axe) return; // One instant break per press.
+        if (action_tool == TOOL_GATLING) ranged_action();
+        if (admin_axe && action_tool == TOOL_PICKAXE) return;
         bool was_attacking = attacking_animal;
-        attacking_animal = on_pickaxe_attack();
+        attacking_animal = action_tool == TOOL_PICKAXE && on_pickaxe_attack();
         if (attacking_animal) {
             mining_started = glfwGetTime();
             mining_stage = 0;
@@ -152,11 +151,11 @@ void mining_tick() {
         }
 
         double now = glfwGetTime();
-        if (has_pickaxe && now >= next_swing_sound) {
+        if (action_tool == TOOL_PICKAXE && has_pickaxe && now >= next_swing_sound) {
             on_mining_swing();
             next_swing_sound = now + .18;
         }
-        double hardness = is_hardness(target_w) * (has_pickaxe ? 0.25 : 1.0);
+        double hardness = is_hardness(target_w) * (action_tool == TOOL_PICKAXE && has_pickaxe ? 0.25 : 1.0);
         double elapsed = glfwGetTime() - mining_started;
 
         // Block break indicator
@@ -173,21 +172,18 @@ void mining_tick() {
 }
 
 void mining_start() {
-    if (action_tool != TOOL_PICKAXE) {
-        if (!holding_mine_button) ranged_action();
-        holding_mine_button = true;
-        return;
-    }
+    if (holding_mine_button) return;
     holding_mine_button = true;
     mining_started = glfwGetTime();
     mining_swing_started = mining_started;
     has_swung = true;
     next_swing_sound = mining_started;
-    attacking_animal = on_pickaxe_attack();
+    if (action_tool != TOOL_PICKAXE) ranged_action();
+    attacking_animal = action_tool == TOOL_PICKAXE && on_pickaxe_attack();
 
     mining_w = get_targeted_block(&mining_x, &mining_y, &mining_z, &target_face);
     if (!attacking_animal && mining_w && isfinite(is_hardness(mining_w))) {
-        if (admin_axe) {
+        if (admin_axe && action_tool == TOOL_PICKAXE) {
             on_mining_swing();
             on_mine();
         } else {
