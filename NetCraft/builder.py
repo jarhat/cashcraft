@@ -332,6 +332,8 @@ def draw_plaza(put, box, floor, terrain):
             if x in (-PARK_HALF_WIDTH, PARK_HALF_WIDTH) or z in (PARK_Z_MIN, PARK_Z_MAX):
                 put(x, floor + 1, z, COLOR_WHITE)
 
+    draw_fountain_walk(put, box, floor)
+
     # Four layered evergreen trees with trunks, ornaments and golden stars.
     for tx, tz in TREE_POSITIONS:
         box(tx, tx, floor + 1, floor + 14, tz, tz, WOOD)
@@ -374,6 +376,41 @@ def draw_plaza(put, box, floor, terrain):
             if pixel == "1":
                 put(cx - 2 + dx, floor + 12 - dy, cz - 1, COLOR_WHITE)
     box(cx - 1, cx + 1, floor + 1, floor + 2, cz, cz, COBBLE)
+
+
+def draw_fountain_walk(put, box, floor):
+    # A two-wide loop links all four avenues without crossing the coin pedestal.
+    for x in range(-17, 18):
+        for z in range(-17, 18):
+            if max(abs(x), abs(z)) >= 16 and abs(x) > 3 and abs(z) > 2:
+                put(x, floor, z, PLANK)
+
+    for sx, sz in CORNER_SIGNS:
+        cx, cz = sx * 11, sz * 10
+        for dx in range(-4, 5):
+            for dz in range(-4, 5):
+                radius2 = dx * dx + dz * dz
+                x, z = cx + dx, cz + dz
+                if radius2 <= 9:
+                    put(x, floor, z, COLOR_CYAN)
+                    put(x, floor + 1, z, WATER)
+                elif radius2 <= 16:
+                    put(x, floor + 1, z, COLOR_WHITE)
+                elif 20 <= radius2 <= 25:
+                    put(x, floor + 1, z, RED_FLOWER if sx == sz else YELLOW_FLOWER)
+
+        # A raised bowl spills into the pool on all four sides.
+        box(cx, cx, floor + 1, floor + 3, cz, cz, COBBLE)
+        box(cx - 1, cx + 1, floor + 3, floor + 3, cz - 1, cz + 1, COLOR_WHITE)
+        box(cx, cx, floor + 4, floor + 6, cz, cz, WATER)
+        for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            put(cx + dx, floor + 4, cz + dz, WATER)
+            x, z = cx + 2 * dx, cz + 2 * dz
+            box(x, x, floor + 2, floor + 4, z, z, WATER)
+
+        # Benches face the fountains from across the boardwalk.
+        box(cx - 2, cx + 2, floor + 1, floor + 1, sz * 19, sz * 19, PLANK)
+        box(cx - 2, cx + 2, floor + 1, floor + 2, sz * 20, sz * 20, WOOD)
 
 
 def draw_gardens(put, box, floor):

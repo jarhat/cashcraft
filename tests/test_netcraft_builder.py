@@ -19,6 +19,26 @@ TOWER_GROUND = {(0, 40, builder.TOWER_Z): builder.GRASS}
 
 
 class PreviewWorldTests(unittest.TestCase):
+    def test_plaza_fountains_and_walkable_boardwalk(self):
+        edits = builder.make_park(TOWER_GROUND, ["plaza"])
+        floor = builder.SKY_Y
+        for sx, sz in builder.CORNER_SIGNS:
+            x, z = sx * 11, sz * 10
+            self.assertEqual(edits[x, floor + 6, z], builder.WATER)
+            for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                for height in range(1, 5):
+                    self.assertEqual(edits[x + 2 * dx, floor + height, z + 2 * dz], builder.WATER)
+                self.assertEqual(edits[x + 4 * dx, floor + 1, z + 4 * dz], builder.COLOR_WHITE)
+
+        for x in range(-17, 18):
+            for z in range(-17, 18):
+                if max(abs(x), abs(z)) < 16:
+                    continue
+                avenue = abs(x) <= 3 or abs(z) <= 2
+                self.assertEqual(edits[x, floor, z], builder.CEMENT if avenue else builder.PLANK)
+                for dy in (1, 2):
+                    self.assertEqual(edits.get((x, floor + dy, z), builder.EMPTY), builder.EMPTY)
+
     def test_pillar_spheres_and_donation_qr(self):
         import segno
         address = "bitcoincash:zqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqweyg7usz"

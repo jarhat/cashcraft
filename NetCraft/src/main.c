@@ -1490,34 +1490,23 @@ void init_chunk(Chunk *chunk, int p, int q) {
     map_alloc(light_map, dx, dy, dz, 0xf);
 }
 
-void create_chunk(Chunk *chunk, int p, int q) {
-    init_chunk(chunk, p, q);
-
-#ifdef __EMSCRIPTEN__
-    if (online_ready) {
-        WorkerItem item = {0};
-        item.p = p;
-        item.q = q;
-        item.block_maps[1][1] = &chunk->map;
-        item.light_maps[1][1] = &chunk->lights;
-        load_chunk(&item);
-        chunk->sync_pending = 1;
-        request_chunk(p, q);
-    } else {
-        WorkerItem item = {0};
-        item.p = chunk->p;
-        item.q = chunk->q;
-        item.block_maps[1][1] = &chunk->map;
-        item.light_maps[1][1] = &chunk->lights;
-        load_chunk(&item);
-    }
-#else
+static void load_chunk_maps(Chunk *chunk) {
     WorkerItem item = {0};
     item.p = chunk->p;
     item.q = chunk->q;
     item.block_maps[1][1] = &chunk->map;
     item.light_maps[1][1] = &chunk->lights;
     load_chunk(&item);
+}
+
+void create_chunk(Chunk *chunk, int p, int q) {
+    init_chunk(chunk, p, q);
+    load_chunk_maps(chunk);
+#ifdef __EMSCRIPTEN__
+    if (online_ready) {
+        chunk->sync_pending = 1;
+        request_chunk(p, q);
+    }
 #endif
 }
 
@@ -1614,11 +1603,7 @@ void check_workers() {
 #define NEAR_RADIUS             2
 #define AHEAD_DISTANCE          6
 #define AHEAD_HALF_WIDTH        2
-#ifdef __EMSCRIPTEN__
-#define MAX_NEW_CHUNKS_FRAME    1
-#else
 #define MAX_NEW_CHUNKS_FRAME    8
-#endif
 #define MAX_CANDIDATE_CHUNKS    256
 
 typedef struct {
@@ -1671,10 +1656,15 @@ static void sort_chunk_candidates(ChunkCandidate *items, int count) {
     }
 }
 
+static void create_candidate_chunk(int p, int q) {
+    Chunk *chunk = g->chunks + g->chunk_count++;
+    create_chunk(chunk, p, q);
+    if (chunk_is_ready(chunk)) gen_chunk_buffer(chunk);
+}
+
 /*
  * Call every frame for the local player.
- * Existing chunks are reused; up to MAX_NEW_CHUNKS_FRAME missing chunks
- * are created per call, in priority order.
+ * Reuse existing chunks and schedule one job on web or a batch on desktop.
  */
 void force_chunks(Player *player) {
     State *s = &player->state;
@@ -1780,47 +1770,44 @@ void force_chunks(Player *player) {
     sort_chunk_candidates(candidates, candidate_count);
 #ifdef __EMSCRIPTEN__
     }
-#endif
 
-    int created = 0;
-
-#ifdef __EMSCRIPTEN__
-    /* Finish visible edits before spending a frame on resynchronization. */
-    for (int i = 0; i < candidate_count && created < MAX_NEW_CHUNKS_FRAME; ++i) {
+    // One job per browser frame: visible edits, then resyncs, then missing chunks.
+    Chunk *resync = NULL;
+    const ChunkCandidate *missing = NULL;
+    for (int i = 0; i < candidate_count; ++i) {
         Chunk *chunk = find_chunk(candidates[i].p, candidates[i].q);
-        if (chunk && chunk->dirty && chunk_is_ready(chunk)) {
+        if (!chunk) {
+            if (!missing) missing = &candidates[i];
+        } else if (chunk->dirty && chunk_is_ready(chunk)) {
             gen_chunk_buffer(chunk);
-            ++created;
+            return;
+        } else if (!resync && chunk->needs_resync && online_ready) {
+            resync = chunk;
         }
     }
 
-    for (int i = 0; i < candidate_count && created < MAX_NEW_CHUNKS_FRAME; ++i) {
-        Chunk *chunk = find_chunk(candidates[i].p, candidates[i].q);
-        if (chunk && chunk->needs_resync && online_ready &&
-            syncing_chunk_count() < MAX_SYNCING_CHUNKS) {
-            chunk->needs_resync = 0;
-            map_free(&chunk->map);
-            map_free(&chunk->lights);
-            sign_list_free(&chunk->signs);
-            sign_list_alloc(&chunk->signs, 16);
-            map_alloc(&chunk->map, chunk->p * CHUNK_SIZE - 1, WORLD_MIN_Y,
-                chunk->q * CHUNK_SIZE - 1, 0x7fff);
-            map_alloc(&chunk->lights, chunk->p * CHUNK_SIZE - 1, WORLD_MIN_Y,
-                chunk->q * CHUNK_SIZE - 1, 0xf);
-            WorkerItem item = {0};
-            item.p = chunk->p; item.q = chunk->q;
-            item.block_maps[1][1] = &chunk->map;
-            item.light_maps[1][1] = &chunk->lights;
-            load_chunk(&item);
-            dirty_chunk(chunk);
-            chunk->sync_pending = 1;
-            client_chunk(chunk->p, chunk->q, -1);
-            ++created;
-        }
+    if (resync && syncing_chunk_count() < MAX_SYNCING_CHUNKS) {
+        Chunk *chunk = resync;
+        chunk->needs_resync = 0;
+        map_free(&chunk->map);
+        map_free(&chunk->lights);
+        sign_list_free(&chunk->signs);
+        sign_list_alloc(&chunk->signs, 16);
+        map_alloc(&chunk->map, chunk->p * CHUNK_SIZE - 1, WORLD_MIN_Y,
+            chunk->q * CHUNK_SIZE - 1, 0x7fff);
+        map_alloc(&chunk->lights, chunk->p * CHUNK_SIZE - 1, WORLD_MIN_Y,
+            chunk->q * CHUNK_SIZE - 1, 0xf);
+        load_chunk_maps(chunk);
+        dirty_chunk(chunk);
+        chunk->sync_pending = 1;
+        client_chunk(chunk->p, chunk->q, -1);
+    } else if (missing && g->chunk_count < MAX_CHUNKS) {
+        if (g->mode == MODE_ONLINE && online_ready &&
+            syncing_chunk_count() >= MAX_SYNCING_CHUNKS) return;
+        create_candidate_chunk(missing->p, missing->q);
     }
-
-#endif
-
+#else
+    int created = 0;
     for (int i = 0; i < candidate_count; ++i) {
         const int p = candidates[i].p;
         const int q = candidates[i].q;
@@ -1843,21 +1830,10 @@ void force_chunks(Player *player) {
             g->chunk_count >= MAX_CHUNKS) {
             break;
         }
-#ifdef __EMSCRIPTEN__
-        if (g->mode == MODE_ONLINE && online_ready &&
-            syncing_chunk_count() >= MAX_SYNCING_CHUNKS) break;
-#endif
-
-        chunk = g->chunks + g->chunk_count++;
-        create_chunk(chunk, p, q);
-
-        /*
-         * If create_chunk() already builds the buffer, remove this call.
-         * For asynchronous generation, build only after data is ready.
-         */
-        if (chunk_is_ready(chunk)) gen_chunk_buffer(chunk);
+        create_candidate_chunk(p, q);
         ++created;
     }
+#endif
 }
 
 void ensure_chunks_worker(Player *player, Worker *worker) {

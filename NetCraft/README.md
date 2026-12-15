@@ -34,7 +34,8 @@ and also natively, as with the original Craft:
   openings in the bedrock into caverns with animated water and lava streams.
   Shafts in the cavern floor expose a deeper, lethal lava layer.
 * Spawn in the jungle near the western desert and its palm trees. Two large
-  valley lakes provide swimming and browser splash sounds.
+  valley lakes have irregular shores, deep sandy basins and banks that
+  blend into the surrounding hills. Swimming includes browser splash sounds.
 * World changes persisted in a sqlite3 database.
 * Multiplayer support!
 
@@ -304,9 +305,10 @@ python3 NetCraft/builder.py
 ```
 
 This requires Python 3 and a C compiler and creates `data/netcraft.db` for
-Compose. It adds a central park, a dragon with larger ribbed wings and a
-curved tail, a green coin, and eight bridge-linked islands. The four outer
-islands, 108 blocks from the park center, feature a glass observatory, a
+Compose. The central plaza has a boardwalk linking four tiered fountains,
+flower beds and benches around the spawn avenues. A dragon flies above the
+green coin, four garden islands and eight outer islands connected by bridges.
+The four outer landmarks, 108 blocks from the center, include a glass observatory, a
 lagoon and waterfall, ruined arches, and a grove. The park is at `y=180`;
 only verified admins can fly up using double-tap Space. To add
 the donation QR, set `DONATION_ADDRESS` in `builder.py` to the desired address
@@ -321,8 +323,9 @@ To add the park to a world that already exists, stop the server, back up its
 database, and run `python3 NetCraft/builder.py --add-park data/netcraft.db`.
 Existing block, light and sign edits are preserved; park blocks at those
 positions are skipped, so existing edits may leave gaps or obstruct paths.
-On an older park this adds the new islands and unoccupied dragon details
-without repainting or removing the original sculpture. Restart the server
+On an older park this adds fountains and benches in unoccupied spaces but
+keeps the existing lawn instead of replacing it with boardwalk planks. Use
+a fresh database for the full layout. Restart the server
 to load changes; do not run the builder while it runs.
 
 #### Terrain modules
