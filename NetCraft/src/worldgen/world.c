@@ -9,6 +9,7 @@
 #include "biome_taiga.h"
 #include <math.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 
 static int phase64(int coordinate) {
@@ -106,13 +107,88 @@ static float lake_radius(int x, int z) {
     return radius + (shore - .5f) * 7 * influence;
 }
 
-int world_surface(int x, int z, Biome *biome, int *water) {
-    *biome = biome_at_pos(x, z);
+static Biome classic_biome(int x, int z);
+static atomic_int legacy_radius = 256;
+
+void world_set_legacy_radius(int radius) {
+    if (radius >= 256) atomic_store(&legacy_radius, radius);
+}
+
+static float smooth(float t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    return t * t * (3 - 2 * t);
+}
+
+static float frontier(int x, int z) {
+    float distance = fmaxf(fabsf((float)x), fabsf((float)z));
+    return smooth((distance - atomic_load_explicit(&legacy_radius, memory_order_relaxed)) / 128);
+}
+
+static Biome climate(int x, int z, float blend, float *tree_threshold) {
+    *tree_threshold = .84f;
+    if (!blend) return classic_biome(x, z);
+    float heat = simplex2(x * .0016f, z * .0016f, 2, .4f, 2);
+    float rain = simplex2(z * .002f + 47, x * .002f - 19, 2, .4f, 2);
+    if (blend < 1) {
+        // Start each transition inside the original biome's climate.
+        static const float temperatures[] = {.48f, .75f, .75f, .2f};
+        static const float moisture[] = {.5f, .2f, .8f, .5f};
+        Biome old = classic_biome(x, z);
+        heat = temperatures[old] + (heat - temperatures[old]) * blend;
+        rain = moisture[old] + (rain - moisture[old]) * blend;
+    }
+    if (heat < .32f) return Biome_TAIGA;
+    if (heat > .53f && rain < .38f) return Biome_DESERT;
+    if (heat > .53f && rain > .62f) return Biome_RAINFOREST;
+    *tree_threshold += blend * (.16f - .25f * smooth((rain - .32f) / .32f));
+    return Biome_TEMPERATE;
+}
+
+Biome biome_at_pos(int x, int z) {
+    float threshold;
+    return climate(x, z, frontier(x, z), &threshold);
+}
+
+static float valley(int x, int z) {
+    // A continuous warped coordinate keeps the channel connected across chunks.
+    float bend = simplex2(x * .0014f, z * .0004f, 2, .35f, 2);
+    float lane = z + 150 * (bend - .5f);
+    float distance = fabsf(lane - 384 * roundf(lane / 384));
+    float width = 6 + 22 * smooth((simplex2(x * .003f, z * .0007f, 1, 0, 2) - .6f) * 4);
+    if (distance < width) return lake_level - 1 - 6 * smooth(1 - distance / width);
+    float hills = simplex2(x * .003f, z * .003f, 4, .5f, 2);
+    float ridge = simplex2(-x * .0015f, -z * .0015f, 2, .4f, 2);
+    float upland = 12 + hills * (33 + 82 * ridge * ridge);
+    return lake_level + upland * smooth((distance - width) / 92);
+}
+
+static int sample_surface(int x, int z, Biome *biome, int *water, float *tree_threshold) {
+    float blend = frontier(x, z);
+    *biome = climate(x, z, blend, tree_threshold);
     static const int canopy[] = {7, 20, 53, 29};
     int max_h = WORLD_MAX_Y - 32 - canopy[*biome];
     float radius = lake_radius(x, z);
+    int basin_water = radius <= 44;
     int h;
-    if (radius < 60.0f) {
+    if (blend) {
+        float height = valley(x, z);
+        basin_water = height < lake_level;
+        if (blend < 1) {
+            float original = 31 + terrain_height(x, z);
+            // Lift low dry ground before introducing water so the transition
+            // never exposes the side of a river above the surrounding land.
+            if (original < lake_level) {
+                original += (lake_level - original) * smooth(blend * 2);
+            }
+            if (height < lake_level) {
+                height = lake_level + (height - lake_level) * smooth(blend * 2 - 1);
+                basin_water = height < lake_level;
+            }
+            height = original + (height - original) * blend;
+        }
+        h = (int)roundf(height) - 31;
+    } else if (radius < 60.0f) {
         float basin = lake_level - 11.0f + 15.0f * radius * radius / (44.0f * 44.0f);
         if (radius > 44.0f) {
             float t = (radius - 44.0f) / 16.0f;
@@ -126,8 +202,13 @@ int world_surface(int x, int z, Biome *biome, int *water) {
     if (h < 1) h = 1;
     if (h > max_h) h = max_h;
     int surface = 31 + h;
-    *water = radius <= 44.0f && surface < lake_level;
+    *water = basin_water && surface < lake_level;
     return surface;
+}
+
+int world_surface(int x, int z, Biome *biome, int *water) {
+    float threshold;
+    return sample_surface(x, z, biome, water, &threshold);
 }
 
 void create_world(int p, int q, world_func func, void *arg) {
@@ -145,7 +226,8 @@ void create_world(int p, int q, world_func func, void *arg) {
 
             Biome biome;
             int submerged;
-            int surface = world_surface(x, z, &biome, &submerged);
+            float threshold;
+            int surface = sample_surface(x, z, &biome, &submerged, &threshold);
 
             generate_underworld(x, z, flag, func, arg);
             // Small openings in the bedrock connect to the natural deep caves.
@@ -165,7 +247,7 @@ void create_world(int p, int q, world_func func, void *arg) {
                 }
             } else if (biome == Biome_TEMPERATE) {
                 generateTemperate(
-                    dx, dz, x, z, 32, surface + 1, flag, func, arg
+                    dx, dz, x, z, 32, surface + 1, flag, threshold, func, arg
                 );
             } else if (biome == Biome_DESERT) {
                 generateDesert(
@@ -198,7 +280,7 @@ void create_world(int p, int q, world_func func, void *arg) {
     }
 }
 
-Biome biome_at_pos(int x, int z) {
+static Biome classic_biome(int x, int z) {
     /*
      * Use floating-point division so BIOME_SIZE values greater than 1
      * don't make (1 / BIOME_SIZE) evaluate to zero.

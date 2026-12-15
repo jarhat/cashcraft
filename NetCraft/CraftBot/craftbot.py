@@ -139,6 +139,7 @@ class CraftBot(object):
             'I' : self.handle_collection,
             'J' : self.handle_placement,
             'ZN': self.handle_night,
+            'WG': self.handle_terrain,
             'M' : self.handle_mob,
             'MD': self.handle_mob_removed,
             'C' : self.handle_chunk,
@@ -262,6 +263,12 @@ class CraftBot(object):
         chunk = self.world.cache.get((chunked(point[0]), chunked(point[2])))
         if chunk is not None:
             chunk[point] = block
+
+    def handle_terrain(self, _, radius):
+        with self.lock:
+            self.world.legacy_radius = int(radius)
+            self.world.cache.clear()
+            self.loaded_chunks.clear()
 
     def handle_night(self, _, night):
         with self.lock:

@@ -37,6 +37,16 @@ class BotBehaviorTests(unittest.TestCase):
             bot.world.cache[x // 32, z // 32][x, y, z] = block
         return bot
 
+    def test_server_boundary_selects_classic_terrain_before_spawn(self):
+        bot = self.bot()
+        bot.handle_command("WG,256")
+        river = bot.world.get_chunk(16, 0)
+        bot.handle_command("WG,700")
+        classic = bot.world.get_chunk(16, 0)
+        self.assertNotEqual(river, classic)
+        bot.handle_command("WG,256")
+        self.assertEqual(bot.world.get_chunk(16, 0), river)
+
     def test_worker_walks_mines_and_waits_for_confirmation(self):
         bot = self.bot()
         with patch("craftbot.monotonic", return_value=0) as clock:
