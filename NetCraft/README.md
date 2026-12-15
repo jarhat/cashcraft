@@ -379,9 +379,21 @@ same transaction; reward data stays in the attached CashAddr database.
 
 ### Preview-inspired world
 
-Terrain generation is shared by the client and server. When upgrading, rebuild
-both together. Saved block edits are preserved, but the terrain underneath those
-edits is regenerated. The caverns below the bedrock roof have terraced floors,
+Terrain generation is shared by the client, server and CraftBots. Back up the
+world database and rebuild all three together, including the separate WASM
+build. On first startup the Rust server records a square of classic terrain
+centered on (0, 0). Its radius is at least 256 blocks and extends at least 64
+blocks past the most distant saved block, light or sign on either axis. The
+`NetCraft classic terrain radius` startup log gives the exact distance. This
+boundary is saved in `terrain_boundary` and sent before spawn (`WG,radius`).
+Later builds do not move it. Previously explored but unedited land outside the
+square can change. Standalone generation uses the 256-block default.
+
+Beyond the square, a 128-block transition leads to rolling uplands, winding
+rivers and wider lake basins. Temperature and rainfall select biomes, with
+fewer trees in dry grasslands and thicker woods near humid forest edges.
+Surface rivers use the same level water as the original lakes, not a running
+fluid simulation. The caverns below the bedrock roof have terraced floors,
 wider water pools, and red lava basins. On the Rust server, breaking a bank lets
 liquid spill into excavated passages. It drops first, then spreads sideways,
 up to seven blocks for water and three for lava. Blocks can dam either liquid.

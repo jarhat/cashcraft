@@ -3,7 +3,7 @@
 #include "../config.h"
 #include "../item.h"
 
-void generateTemperate(int dx, int dz, int x, int z, int start_h, int h, int flag, world_func func, void *arg) {
+void generateTemperate(int dx, int dz, int x, int z, int start_h, int h, int flag, float tree_threshold, world_func func, void *arg) {
     for (int y = start_h; y < h - 1; y++) {
         func(x, y, z, Item_DIRT * flag, arg);
     }
@@ -27,7 +27,7 @@ void generateTemperate(int dx, int dz, int x, int z, int start_h, int h, int fla
         ok = 0;
     }
 
-    if (ok && simplex2(x, z, 6, 0.5, 2) > 0.84) {
+    if (ok && simplex2(x, z, 6, 0.5, 2) > tree_threshold) {
         for (int y = h + 3; y < h + 8; y++) {
             for (int ox = -3; ox <= 3; ox++) {
                 for (int oz = -3; oz <= 3; oz++) {

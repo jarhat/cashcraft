@@ -1445,6 +1445,16 @@ void request_chunk(int p, int q) {
     client_chunk(p, q, key ? key : -1);
 }
 
+// Reserve for the typical column count at half load instead of rehashing
+// the whole terrain several times on the browser render thread.
+static void alloc_terrain_map(Map *map, int p, int q) {
+    int x = p * CHUNK_SIZE, z = q * CHUNK_SIZE;
+    Biome biome;
+    int water;
+    int height = world_surface(x + CHUNK_SIZE / 2, z + CHUNK_SIZE / 2, &biome, &water);
+    map_alloc(map, x - 1, WORLD_MIN_Y, z - 1, height >= 60 ? 0x3ffff : 0x1ffff);
+}
+
 void init_chunk(Chunk *chunk, int p, int q) {
     chunk->p = p;
     chunk->q = q;
@@ -1465,7 +1475,7 @@ void init_chunk(Chunk *chunk, int p, int q) {
     int dx = p * CHUNK_SIZE - 1;
     int dy = WORLD_MIN_Y;
     int dz = q * CHUNK_SIZE - 1;
-    map_alloc(block_map, dx, dy, dz, 0x7fff);
+    alloc_terrain_map(block_map, p, q);
     map_alloc(light_map, dx, dy, dz, 0xf);
 }
 
@@ -1782,8 +1792,7 @@ void force_chunks(Player *player) {
         map_free(&chunk->lights);
         sign_list_free(&chunk->signs);
         sign_list_alloc(&chunk->signs, 16);
-        map_alloc(&chunk->map, chunk->p * CHUNK_SIZE - 1, WORLD_MIN_Y,
-            chunk->q * CHUNK_SIZE - 1, 0x7fff);
+        alloc_terrain_map(&chunk->map, chunk->p, chunk->q);
         map_alloc(&chunk->lights, chunk->p * CHUNK_SIZE - 1, WORLD_MIN_Y,
             chunk->q * CHUNK_SIZE - 1, 0xf);
         load_chunk_maps(chunk);
@@ -4273,6 +4282,9 @@ void parse_buffer(char *buffer, int len) {
             }, line + 3);
         }
 #endif
+        if (line[0] == 'W' && sscanf(line, "WG,%d", &value) == 1) {
+            world_set_legacy_radius(value);
+        }
         float ux, uy, uz, urx, ury;
         if (line[0] == 'U' && sscanf(line, "U,%d,%f,%f,%f,%f,%f",
             &pid, &ux, &uy, &uz, &urx, &ury) == 6)

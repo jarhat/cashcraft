@@ -15,6 +15,8 @@ def load_generator():
         dll = build_generator()
     dll.create_world.argtypes = [c_int, c_int, WORLD_FUNC, c_void_p]
     dll.create_world.restype = None
+    dll.world_set_legacy_radius.argtypes = [c_int]
+    dll.world_set_legacy_radius.restype = None
     dll.init_blocks()
     dll.is_obstacle.argtypes = [c_int]
     dll.is_obstacle.restype = c_bool
@@ -46,6 +48,7 @@ class World(object):
     def __init__(self, seed=None, cache_size=512):
         self.dll = None
         self.seed = seed
+        self.legacy_radius = 256
         self.cache = OrderedDict()
         self.cache_size = cache_size
     def create_chunk(self, p, q):
@@ -53,6 +56,7 @@ class World(object):
             self.dll = load_generator()
         if self.seed is not None:
             self.dll.seed(self.seed)
+        self.dll.world_set_legacy_radius(self.legacy_radius)
         return dll_create_world(self.dll, p, q)
     def get_chunk(self, p, q):
         try:

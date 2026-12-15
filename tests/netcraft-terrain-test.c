@@ -1,0 +1,63 @@
+#include <assert.h>
+#include <math.h>
+#include <stdlib.h>
+#include "../NetCraft/src/worldgen/world.h"
+#include "../NetCraft/src/item.h"
+
+static int water_z;
+static int bank[WORLD_MAX_Y + 1];
+
+static void collect(int x, int y, int z, int w, void *arg) {
+    if (x == 512 && z == water_z && y >= 32 && y <= WORLD_MAX_Y) {
+        bank[y] = w * *(int *)arg;
+    }
+}
+
+int main(void) {
+    Biome biome;
+    int water;
+    int spawn = world_surface(WORLD_SPAWN_X, 0, &biome, &water);
+    assert(!water && biome == Biome_DESERT);
+    int narrow = 1000, wide = 0, previous = 0;
+    unsigned biomes = 0;
+    for (int x = 384; x < 1408; x++) {
+        int width = 0, first = 0, last = 0, height = 0;
+        for (int z = -128; z <= 128; z++) {
+            int y = world_surface(x, z, &biome, &water);
+            assert(y >= 32 && y <= WORLD_MAX_Y);
+            assert(biome == biome_at_pos(x, z));
+            biomes |= 1u << biome;
+            if (z > -128) assert(abs(y - height) <= 5);
+            height = y;
+            if (!water) continue;
+            assert(y < 43);
+            if (!width) first = z;
+            else assert(z == last + 1);
+            last = z;
+            width++;
+        }
+        assert(width > 0);
+        if (x > 384) assert(first <= previous && last >= previous);
+        previous = (first + last) / 2;
+        if (x == 512) water_z = previous;
+        if (width < narrow) narrow = width;
+        if (width > wide) wide = width;
+    }
+    assert(wide > 2 * narrow);
+    assert(biomes == (1u << Biome_max) - 1);
+
+    int bed = world_surface(512, water_z, &biome, &water);
+    assert(water);
+    for (int side = -1; side <= 1; side += 2) {
+        for (int y = 0; y <= WORLD_MAX_Y; y++) bank[y] = 0;
+        create_world(side < 0 ? 15 : 16, (int)floor(water_z / 32.0), collect, &side);
+        assert(bank[bed] == Item_SAND);
+        for (int y = bed + 1; y <= 43; y++) assert(bank[y] == Item_WATER);
+    }
+    world_set_legacy_radius(640);
+    assert(world_surface(WORLD_SPAWN_X, 0, &biome, &water) == spawn);
+    world_surface(512, water_z, &biome, &water);
+    assert(!water);
+    world_set_legacy_radius(256);
+    assert(world_surface(512, water_z, &biome, &water) == bed && water);
+}

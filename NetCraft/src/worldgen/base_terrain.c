@@ -34,6 +34,12 @@ static int cave_is_solid(int x, int y, int z) {
         weight += amp;
         a += noise3(ax * freq, py * freq, az * freq) * amp;
         b += noise3(bx * freq, py * freq, bz * freq) * amp;
+        // After octave two, the remaining raw sum can move by at most
+        // 8 * (.0025 + .000125) = .021 around the final cutoff .5263125.
+        if (octave == 1) {
+            if (a + b < .505f) return 1;
+            if (a + b > .548f) return 0;
+        }
     }
     return (1 + a / weight) / 2 + (1 + b / weight) / 2 < 1.25f;
 }

@@ -71,6 +71,7 @@ extern "C" {
     fn world_stream(x: i32, z: i32, bottom: *mut i32, top: *mut i32) -> i32;
     fn world_stream_direction(x: i32) -> i32;
     fn world_spawn_x() -> i32;
+    fn world_set_legacy_radius(radius: i32);
     fn biome_at_pos(x: i32, z: i32) -> std::ffi::c_uint;
 }
 
@@ -104,7 +105,7 @@ impl TerrainCache {
             self.order.push_back((p, q));
             return chunk;
         }
-        let mut blocks = Blocks::new();
+        let mut blocks = Blocks::with_capacity(64 * CHUNK_SIZE as usize * CHUNK_SIZE as usize);
         unsafe {
             create_world(
                 p,
@@ -300,6 +301,7 @@ impl Animal {
 }
 
 struct Server {
+    legacy_radius: i32,
     state: Mutex<State>,
     terrain: Terrain,
     reward_categories: HashMap<i32, String>,
@@ -985,6 +987,27 @@ fn update_animals_at(server: &Server, seconds: u64) -> rusqlite::Result<()> {
     spawn_wildlife(&mut state, terrain, &positions, plaza)?;
     stream::sync_animals(&mut state, &updates);
     Ok(())
+}
+
+// The world stores edits, not generated blocks. Freeze the old generator's
+// footprint once, so building in a new valley never moves it on restart.
+fn legacy_radius(db: &Connection) -> rusqlite::Result<i32> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS terrain_boundary (
+            id INTEGER PRIMARY KEY CHECK(id=1), radius INTEGER NOT NULL CHECK(radius>=256)
+         );"
+    )?;
+    db.execute(
+        "INSERT INTO terrain_boundary(id,radius)
+         SELECT 1, max(256, coalesce((
+            SELECT max(max(abs(x),abs(z))) FROM (
+                SELECT x,z FROM block UNION ALL SELECT x,z FROM light UNION ALL SELECT x,z FROM sign
+            )
+         ),0) + ?1)
+         WHERE NOT EXISTS(SELECT 1 FROM terrain_boundary)",
+        [2 * CHUNK_SIZE],
+    )?;
+    db.query_row("SELECT radius FROM terrain_boundary WHERE id=1", [], |row| row.get(0))
 }
 
 fn open_database(path: &str, cashaddr: &str) -> Result<Connection, Box<dyn std::error::Error>> {
@@ -2276,8 +2299,8 @@ fn serve_client(server: Arc<Server>, stream: TcpStream) -> io::Result<()> {
         let now = world_time();
         send(
             &player,
-            format!("U,{id},{x},{y},{z},{rx},{ry}\nN,{id},{}\nE,{now},{DAY_LENGTH}\nZN,{}\nHP,{PLAYER_LIVES}\nT,Welcome to NetCraft!\n",
-                player.name, u8::from(is_night(now))).into_bytes(),
+            format!("WG,{}\nU,{id},{x},{y},{z},{rx},{ry}\nN,{id},{}\nE,{now},{DAY_LENGTH}\nZN,{}\nHP,{PLAYER_LIVES}\nT,Welcome to NetCraft!\n",
+                server.legacy_radius, player.name, u8::from(is_night(now))).into_bytes(),
         );
         let mut snapshot = format!("WX,{},0\n", state.mempool.len());
         for (other_id, other) in &state.players {
@@ -2399,9 +2422,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("BCH_NETWORK must be mainnet or chipnet".into()),
     }
     .to_string();
+    let db = open_database(&database, &cashaddr_database)?;
+    let legacy_radius = legacy_radius(&db)?;
+    unsafe { world_set_legacy_radius(legacy_radius) };
+    eprintln!("NetCraft classic terrain radius: {legacy_radius} blocks");
     let server = Arc::new(Server {
+        legacy_radius,
         state: Mutex::new(State {
-            db: open_database(&database, &cashaddr_database)?,
+            db,
             recipes: survival::recipes(&env::var("NETCRAFT_RECIPES").ok().filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| survival::DEFAULT_RECIPES.to_owned()))?,
             challenges: challenge::Challenges::default(),
@@ -2516,8 +2544,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn terrain_boundary_preserves_old_edits_but_does_not_follow_new_builds() {
+        let db = open_database(":memory:", ":memory:").unwrap();
+        db.execute_batch("INSERT INTO block VALUES(-20,0,-630,50,0,0);
+                          INSERT INTO light VALUES(0,21,0,70,680,15);
+                          INSERT INTO sign VALUES(0,-23,0,50,-720,0,'home');").unwrap();
+        assert_eq!(legacy_radius(&db).unwrap(), 784);
+        db.execute("INSERT INTO block VALUES(40,0,1280,50,0,5)", []).unwrap();
+        assert_eq!(legacy_radius(&db).unwrap(), 784);
+    }
+
     pub(super) fn setup() -> (Server, mpsc::Receiver<Vec<u8>>, mpsc::Receiver<Vec<u8>>) {
         let server = Server {
+            legacy_radius: 256,
             state: Mutex::new(State {
                 db: open_database(":memory:", ":memory:").unwrap(),
                 recipes: survival::recipes(survival::DEFAULT_RECIPES).unwrap(),
