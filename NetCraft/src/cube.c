@@ -5,11 +5,11 @@
 #include "matrix.h"
 #include "util.h"
 
-void make_cube_faces(
+static void emit_cube_faces(
     float *data, float ao[6][4], float light[6][4],
     int left, int right, int top, int bottom, int front, int back,
     int wleft, int wright, int wtop, int wbottom, int wfront, int wback,
-    float x, float y, float z, float n)
+    float x, float y, float z, float n, bool indexed)
 {
     static const float positions[6][4][3] = {
         {{-1, -1, -1}, {-1, -1, +1}, {-1, +1, -1}, {-1, +1, +1}},
@@ -64,8 +64,12 @@ void make_cube_faces(
         float du = (tiles[i] % 32) * s;
         float dv = (tiles[i] / 32) * s;
         int flip = ao[i][0] + ao[i][3] > ao[i][1] + ao[i][2];
-        for (int v = 0; v < 6; v++) {
-            int j = flip ? flipped[i][v] : indices[i][v];
+        // Rotate the first triangle on flipped faces so both diagonals
+        // use the shared index pattern (0,1,2), (0,3,1).
+        static const int corners[2][4] = {{0, 1, 2, 4}, {1, 2, 0, 4}};
+        for (int v = 0; v < (indexed ? 4 : 6); v++) {
+            int k = indexed ? corners[flip][v] : v;
+            int j = flip ? flipped[i][k] : indices[i][k];
             *(d++) = x + n * positions[i][j][0];
             *(d++) = y + n * positions[i][j][1];
             *(d++) = z + n * positions[i][j][2];
@@ -80,10 +84,20 @@ void make_cube_faces(
     }
 }
 
+void make_cube_faces(
+    float *data, float ao[6][4], float light[6][4],
+    int left, int right, int top, int bottom, int front, int back,
+    int wleft, int wright, int wtop, int wbottom, int wfront, int wback,
+    float x, float y, float z, float n)
+{
+    emit_cube_faces(data, ao, light, left, right, top, bottom, front, back,
+        wleft, wright, wtop, wbottom, wfront, wback, x, y, z, n, false);
+}
+
 void make_cube(
     float *data, float ao[6][4], float light[6][4],
     int left, int right, int top, int bottom, int front, int back,
-    float x, float y, float z, float n, int w)
+    float x, float y, float z, float n, int w, bool indexed)
 {
     int wfront = block_textures[w][0];
     int wback = block_textures[w][1];
@@ -91,16 +105,16 @@ void make_cube(
     int wright = block_textures[w][3];
     int wtop = block_textures[w][4];
     int wbottom = block_textures[w][5];
-    make_cube_faces(
+    emit_cube_faces(
         data, ao, light,
         left, right, top, bottom, front, back,
         wleft, wright, wtop, wbottom, wfront, wback,
-        x, y, z, n);
+        x, y, z, n, indexed);
 }
 
 void make_plant(
     float *data, float ao, float light,
-    float px, float py, float pz, float n, int w, float rotation)
+    float px, float py, float pz, float n, int w, float rotation, bool indexed)
 {
     static const float positions[4][4][3] = {
         {{ 0, -1, -1}, { 0, -1, +1}, { 0, +1, -1}, { 0, +1, +1}},
@@ -132,9 +146,10 @@ void make_plant(
     float b = s;
     float du = (block_textures[w][0] % 32) * s;
     float dv = (block_textures[w][0] / 32) * s;
+    int count = indexed ? 4 : 6;
     for (int i = 0; i < 4; i++) {
-        for (int v = 0; v < 6; v++) {
-            int j = indices[i][v];
+        for (int v = 0; v < count; v++) {
+            int j = indices[i][indexed && v == 3 ? 4 : v];
             *(d++) = n * positions[i][j][0];
             *(d++) = n * positions[i][j][1];
             *(d++) = n * positions[i][j][2];
@@ -152,10 +167,10 @@ void make_plant(
     mat_identity(ma);
     mat_rotate(mb, 0, 1, 0, RADIANS(rotation));
     mat_multiply(ma, mb, ma);
-    mat_apply(data, ma, 24, 3, 10);
+    mat_apply(data, ma, 4 * count, 3, 10);
     mat_translate(mb, px, py, pz);
     mat_multiply(ma, mb, ma);
-    mat_apply(data, ma, 24, 0, 10);
+    mat_apply(data, ma, 4 * count, 0, 10);
 }
 
 void make_player(

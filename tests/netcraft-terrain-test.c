@@ -2,10 +2,19 @@
 #include <math.h>
 #include <stdlib.h>
 #include "../NetCraft/src/worldgen/world.h"
+#include "../NetCraft/src/worldgen/biome_taiga.h"
 #include "../NetCraft/src/item.h"
 
 static int water_z;
 static int bank[WORLD_MAX_Y + 1];
+
+static void collect_spruce(int x, int y, int z, int w, void *arg) {
+    int *counts = arg;
+    if (w != Item_SPRUCE_WOOD && w != Item_SPRUCE_LEAVES) return;
+    assert(x >= 0 && x < 32 && z >= 0 && z < 32);
+    assert(y >= 60 && y < 90);
+    counts[w == Item_SPRUCE_LEAVES]++;
+}
 
 static void collect(int x, int y, int z, int w, void *arg) {
     if (x == 512 && z == water_z && y >= 32 && y <= WORLD_MAX_Y) {
@@ -14,6 +23,16 @@ static void collect(int x, int y, int z, int w, void *arg) {
 }
 
 int main(void) {
+    int counts[2] = {0};
+    for (int frontier = 0; frontier < 2; frontier++) {
+        for (int x = 0; x < 32; x++) {
+            for (int z = 0; z < 32; z++) {
+                generateTaiga(x, z, x, z, 32, 60, 1, frontier, collect_spruce, counts);
+            }
+        }
+        if (!frontier) assert(!counts[0] && !counts[1]);
+    }
+    assert(counts[0] && counts[1] > counts[0]);
     Biome biome;
     int water;
     int spawn = world_surface(WORLD_SPAWN_X, 0, &biome, &water);

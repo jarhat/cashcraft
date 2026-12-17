@@ -3,7 +3,7 @@
 #include "../config.h"
 #include "../item.h"
 
-void generateTaiga(int dx, int dz, int x, int z, int start_h, int h, int flag, world_func func, void *arg) {
+void generateTaiga(int dx, int dz, int x, int z, int start_h, int h, int flag, bool spruce, world_func func, void *arg) {
     for (int y = start_h; y < h - 1; y++) {
         func(x, y, z, Item_DIRT * flag, arg);
     }
@@ -22,6 +22,24 @@ void generateTaiga(int dx, int dz, int x, int z, int start_h, int h, int flag, w
         ok = 0;
     }
     if (ok && simplex2(x, z, 6, 0.5, 2) > 0.8) {
+        if (spruce) {
+            int height = 10 + (int)(10 * simplex2(x * .12f, z * .12f, 2, .5f, 2));
+            for (int i = 0; i < height; i++) {
+                func(x, h + i, z, Item_SPRUCE_WOOD, arg);
+                if (i < 3) continue;
+                int radius = 1 + 3 * (height - i) / height - (i % 3 == 0);
+                for (int ox = -radius; ox <= radius; ox++) {
+                    for (int oz = -radius; oz <= radius; oz++) {
+                        int d = ox * ox + oz * oz;
+                        if (d && d <= radius * radius + 1) {
+                            func(x + ox, h + i, z + oz, Item_SPRUCE_LEAVES, arg);
+                        }
+                    }
+                }
+            }
+            func(x, h + height, z, Item_SPRUCE_LEAVES, arg);
+            return;
+        }
         for (int y = h + 1; y < h + 29; y += 4) {
             for (int ox = -3; ox <= 3; ox++) {
                 for (int oz = -3; oz <= 3; oz++) {

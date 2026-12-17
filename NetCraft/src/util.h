@@ -40,7 +40,7 @@ GLuint make_program(GLuint shader1, GLuint shader2);
 GLuint load_program(const char *path1, const char *path2);
 void load_png_texture(const char *file_name);
 void load_main_texture(const char *file_name);
-bool load_craft_texture(const char *path);
+bool load_craft_texture(const char *path, unsigned grid);
 void load_zipped_textures(const char *file_name);
 void fail_load_texture(const char *file_name);
 void load_block_texture(const char *file_name);

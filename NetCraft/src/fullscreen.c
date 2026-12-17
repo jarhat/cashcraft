@@ -2,6 +2,7 @@
 #include <GLFW/glfw3.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <math.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
@@ -20,34 +21,26 @@ static int fullscreen_width;
 static int fullscreen_height;
 #endif
 
-extern int get_scale_factor(GLFWwindow *window);
+extern float get_scale_factor(GLFWwindow *window);
 
 #ifdef __EMSCRIPTEN__
+static float canvas_scale = 1;
+
+float get_canvas_scale(void) {
+    return canvas_scale;
+}
+
 static EM_BOOL on_canvassize_changed(int eventType, const void *reserved, void *userData) {
-    // Resize window to match canvas size (as browser is resized).
-    int w = 0;
-    int h = 0;
-    int isFullscreen = 0;
-    emscripten_get_canvas_size(&w, &h, &isFullscreen);
-
     double cssW, cssH;
-    emscripten_get_element_css_size("#canvas", &cssW, &cssH);
-
-    glfwSetWindowSize(window, w, h);
-
-    int fb_w, fb_h;
-    glfwGetFramebufferSize(window, &fb_w, &fb_h);
-
-    // http://www.glfw.org/docs/latest/window.html#window_size
-    // "Note
-    // Do not pass the window size to glViewport or other pixel-based OpenGL calls.
-    // The window size is in screen coordinates, not pixels. Use the framebuffer
-    // size, which is in pixels, for pixel-based calls."
-    int w_w, w_h;
-    glfwGetWindowSize(window, &w_w, &w_h);
-    printf("Canvas resized: WebGL RTT size: %dx%d, framebuffer: %dx%d, window: %dx%d, canvas CSS size: %02gx%02g\n", w, h, fb_w, fb_h, w_w, w_h, cssW, cssH);
-
-
+    if (emscripten_get_element_css_size("#canvas", &cssW, &cssH) != EMSCRIPTEN_RESULT_SUCCESS ||
+        cssW < 1 || cssH < 1) {
+        return EM_FALSE;
+    }
+    // Supersample standard displays, but bound extra fragment work on large screens.
+    double target = fmin(2.0, fmax(1.25, emscripten_get_device_pixel_ratio()));
+    canvas_scale = fmax(1.0, fmin(target, sqrt(2560.0 * 1440.0 / (cssW * cssH))));
+    glfwSetWindowSize(window, lround(cssW * canvas_scale), lround(cssH * canvas_scale));
+    emscripten_set_element_css_size("#canvas", cssW, cssH);
     return EM_FALSE;
 }
 

@@ -168,7 +168,7 @@ void load_main_texture(const char *path) {
     load_png_texture(path);
 }
 
-bool load_craft_texture(const char *path) {
+bool load_craft_texture(const char *path, unsigned grid) {
     static GLuint texture;
     unsigned char *data = NULL;
     unsigned width, height;
@@ -180,8 +180,9 @@ bool load_craft_texture(const char *path) {
     }
     GLint limit;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
-    if (width != 4096 || height != 4096 || limit < 4096) {
-        fprintf(stderr, "%s: expected 4096x4096, got %ux%u (GPU limit %d)\n", path, width, height, limit);
+    if (width != grid * 256 || height != width || width > (unsigned)limit) {
+        fprintf(stderr, "%s: expected %ux%u, got %ux%u (GPU limit %d)\n",
+            path, grid * 256, grid * 256, width, height, limit);
         free(data);
         return false;
     }
@@ -196,6 +197,12 @@ bool load_craft_texture(const char *path) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    if (grid == 4) {
+        // Stop at one texel per tile; smaller levels would blend adjacent materials.
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 8);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
+    }
     free(data);
     glActiveTexture(GL_TEXTURE0);
     GLenum status = glGetError();

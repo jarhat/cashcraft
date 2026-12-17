@@ -28,11 +28,12 @@ void generateRainforest(int dx, int dz, int x, int z, int start_h, int h, int fl
     {
         ok = 0;
     }
-    if (ok && simplex2(x, z, 6, 0.5, 2) > 0.82) {
+    float tree = simplex2(x, z, 6, 0.5, 2);
+    if (ok && tree > 0.82) {
         //Leaves
-        for (int y = h + 46; y < h + 54; y++) {
-            for (int ox = -6; ox <= 6; ox++) {
-                for (int oz = -6; oz <= 6; oz++) {
+        for (int y = h + 46; y < h + 51; y++) {
+            for (int ox = -4; ox <= 4; ox++) {
+                for (int oz = -4; oz <= 4; oz++) {
                     int d = (ox * ox) + (oz * oz) +
                         (y - (h + 46)) * (y - (h + 46));
                     if (d < 22) {
@@ -44,8 +45,8 @@ void generateRainforest(int dx, int dz, int x, int z, int start_h, int h, int fl
         }
         //Vines
         for (int y = h + 35; y < h + 46; y++) {
-            for (int ox = -6; ox <= 6; ox++) {
-                for (int oz = -6; oz <= 6; oz++) {
+            for (int ox = -4; ox <= 4; ox++) {
+                for (int oz = -4; oz <= 4; oz++) {
                     if (y >= h + 43) {
                         int d = (ox * ox) + (oz * oz) +
                             (y - (h + 46)) * (y - (h + 46));
@@ -73,10 +74,10 @@ void generateRainforest(int dx, int dz, int x, int z, int start_h, int h, int fl
         }
     }
     //Generate large normal trees as well.
-    if (simplex2(x, z, 6, 0.5, 2) > 0.72) {
-        for (int y = h + 6; y < h + 16; y++) {
-            for (int ox = -8; ox <= 8; ox++) {
-                for (int oz = -8; oz <= 8; oz++) {
+    if (tree > 0.72) {
+        for (int y = h + 6; y < h + 10; y++) {
+            for (int ox = -3; ox <= 3; ox++) {
+                for (int oz = -3; oz <= 3; oz++) {
                     int d = (ox * ox) + (oz * oz) +
                         (y - (h + 6)) * (y - (h + 6));
                     if (d < 11) {

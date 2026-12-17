@@ -45,7 +45,7 @@ void main() {
     vec4 texel = fragment_uv.z > 0.5
         ? texture2D(craft_sampler, sample_uv)
         : texture2D(sampler, sample_uv);
-    if (fragment_uv.z > 0.5 && texel.a == 0.0) discard;
+    if (fragment_uv.z > 0.5 && texel.a < 0.5) discard;
     vec3 color = texel.rgb;
     if (color == vec3(1.0, 0.0, 1.0)) {
         discard;

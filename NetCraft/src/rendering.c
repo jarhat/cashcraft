@@ -1,5 +1,7 @@
 #include "rendering.h"
 #include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
 #include "cube.h"
 #include "matrix.h"
 #include "util.h"
@@ -8,7 +10,7 @@ GLuint gen_plant_buffer(float x, float y, float z, float n, int w) {
     GLfloat *data = malloc_faces(10, 4);
     float ao = 0;
     float light = 1;
-    make_plant(data, ao, light, x, y, z, n, w, 45);
+    make_plant(data, ao, light, x, y, z, n, w, 45, false);
     return gen_faces(10, 4, data);
 }
 
@@ -41,7 +43,7 @@ GLuint gen_text_buffer(float x, float y, float n, char *text) {
     return gen_faces(4, length, data);
 }
 
-void draw_triangles_3d_ao(Attrib *attrib, GLuint buffer, int count) {
+static void draw_block_mesh(Attrib *attrib, GLuint buffer, int count, bool indexed) {
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
     glEnableVertexAttribArray(attrib->position);
     glEnableVertexAttribArray(attrib->normal);
@@ -52,11 +54,19 @@ void draw_triangles_3d_ao(Attrib *attrib, GLuint buffer, int count) {
         sizeof(GLfloat) * 10, (GLvoid *)(sizeof(GLfloat) * 3));
     glVertexAttribPointer(attrib->uv, 4, GL_FLOAT, GL_FALSE,
         sizeof(GLfloat) * 10, (GLvoid *)(sizeof(GLfloat) * 6));
-    glDrawArrays(GL_TRIANGLES, 0, count);
+    if (indexed) {
+        glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, NULL);
+    } else {
+        glDrawArrays(GL_TRIANGLES, 0, count);
+    }
     glDisableVertexAttribArray(attrib->position);
     glDisableVertexAttribArray(attrib->normal);
     glDisableVertexAttribArray(attrib->uv);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void draw_triangles_3d_ao(Attrib *attrib, GLuint buffer, int count) {
+    draw_block_mesh(attrib, buffer, count, false);
 }
 
 void draw_triangles_3d_text(Attrib *attrib, GLuint buffer, int count) {
@@ -116,7 +126,29 @@ void draw_lines(Attrib *attrib, GLuint buffer, int components, int count) {
 }
 
 void draw_chunk(Attrib *attrib, Chunk *chunk) {
-    draw_triangles_3d_ao(attrib, chunk->buffer, chunk->faces * 6);
+    static GLuint indices;
+    static int capacity;
+    if (!chunk->faces) return;
+    if (!indices) glGenBuffers(1, &indices);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
+    if (chunk->faces > capacity) {
+        capacity = chunk->faces + chunk->faces / 2;
+        size_t size = sizeof(GLuint) * 6 * capacity;
+        GLuint *data = malloc(size);
+        if (!data) {
+            perror("chunk indices");
+            exit(1);
+        }
+        for (int i = 0; i < capacity; i++) {
+            GLuint base = 4 * i;
+            GLuint face[] = {base, base + 1, base + 2, base, base + 3, base + 1};
+            memcpy(data + 6 * i, face, sizeof(face));
+        }
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, data, GL_STATIC_DRAW);
+        free(data);
+    }
+    draw_block_mesh(attrib, chunk->buffer, chunk->faces * 6, true);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 }
 
 void draw_item(Attrib *attrib, GLuint buffer, int count) {

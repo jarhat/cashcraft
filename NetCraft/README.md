@@ -326,7 +326,7 @@ and restores mouse look if it was active and the browser allows it.
 Deploy the backend, Rust server and rebuilt
 WASM client together.
 
-Press **Q** or tap the tool selector below **Bag** to cycle through the
+Press **Q** or tap the block strip on touchscreens to cycle through the
 pickaxe, bow and Gatling blaster in multiplayer. Left-click or use the
 touch action button. The bow sends one arcade arrow per press (3 points,
 24 blocks); the Gatling blaster repeats while held (1 point, 12 blocks).
@@ -353,7 +353,8 @@ players are nearby and are not persisted across server restarts.
 
 ### Survival and settlements
 
-In the online browser game, press **B** to toggle the Bag or tap **Bag**.
+In the online browser game, press **B** to toggle the Bag or swipe left
+from the block strip. Drag vertically to change blocks.
 Right-click a chest or workbench within six blocks to use it. Hold **Shift**
 while right-clicking to build against it instead. Your inventory follows
 the existing browser guest ID, not a wallet, nickname or socket. Tabs using
@@ -362,10 +363,10 @@ Clearing site storage loses access; the guest ID is not an authenticated
 wallet account. Never share it. Legacy clients without an ID (including bots)
 keep per-connection inventory.
 
-At spawn, aim at the chest at `(3, 181, -3)` and press **B**, tap **Bag** or
+At spawn, aim at the chest at `(3, 181, -3)` and press **B**, swipe left from the block strip or
 right-click. **Shared chest** appears first in the Bag. If you only see
 regular inventory, move closer, aim at the chest itself and choose **Refresh**.
-Close chat before using shortcuts. If the Bag button never appears in
+Close chat before using shortcuts. If the Bag does not open in
 multiplayer, check that the server and mounted browser build are both current.
 
 * **Carried** blocks supply crafting and building. Use the Bag's quick belt
@@ -790,11 +791,17 @@ Textures are based on:
 
 The wallet's Mina theme uses enlarged grass and plank tiles derived from
 `textures/texture.png`; the source texture credits and licenses above apply.
-The game uses original 32x32 tiles for grass, dirt, sand, stone, bricks, oak,
-planks, cobblestone and snow, inspired by the materials in
+The game uses 16 original 256x256 tiles for grass, dirt, sand, stone, bricks,
+wood, cobblestone, snow and green foliage, inspired by the materials in
 [Craft-textures](https://github.com/emilis/Craft-textures). No images from
-that pack are bundled. Other tiles retain their pixel art. The prebuilt
-1024x1024 atlas uses 4 MiB of RGBA texture storage.
+that pack are bundled. The compact `terrain-hd.png` atlas uses about 5.3 MiB
+including mipmaps. Other blocks use the 4 MiB `texture.png` atlas.
+
+The browser renders at 1.25–2 times CSS resolution where possible, limiting
+extra sampling to a 2560x1440 pixel budget without downscaling larger views.
+Chunk faces share an index buffer, so each face stores four vertices instead
+of six. Frontier uplands have ridges and taiga spruce trees; the legacy area
+keeps its original terrain. Rebuild the client and server together.
 
 To use a local 4096x4096 Craft atlas you have permission to use, rename
 its `texture.png` to `craft.png` and drop it onto the game. For startup
@@ -802,8 +809,7 @@ loading, place it in `NetCraft/textures/` before building. This file is
 ignored by Git but included in local builds, so remove it before distributing
 a build unless you have redistribution rights. Matching blocks sample the
 original 256x256 tiles directly; other blocks use NetCraft's atlas. This
-requires 64 MiB of additional GPU texture storage and does not change display
-resolution.
+uses 64 MiB of GPU texture storage in place of the compact HD atlas.
 
 Custom textures can be loaded from the server, or by dragging-and-dropping a .zip file or .png texture atlas
 onto the game. NetCraft uses its own texture format, although there is some interoperability provided.

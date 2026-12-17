@@ -245,7 +245,7 @@ typedef struct {
     bool admin_tools;
     double admin_jump_at;
     int item_index;
-    int scale;
+    float scale;
     int ortho;
     float ortho_zoom;
     float fov;
@@ -304,7 +304,10 @@ float get_daylight() {
     }
 }
 
-int get_scale_factor(GLFWwindow *window) {
+float get_scale_factor(GLFWwindow *window) {
+#ifdef __EMSCRIPTEN__
+    return get_canvas_scale();
+#else
     int window_width, window_height;
     int buffer_width, buffer_height;
     glfwGetWindowSize(window, &window_width, &window_height);
@@ -316,6 +319,7 @@ int get_scale_factor(GLFWwindow *window) {
     result = MAX(1, result);
     result = MIN(2, result);
     return result;
+#endif
 }
 
 void get_sight_vector(float rx, float ry, float *vx, float *vy, float *vz) {
@@ -390,7 +394,7 @@ GLuint gen_cube_buffer(float x, float y, float z, float n, int w) {
         {0.5, 0.5, 0.5, 0.5},
         {0.5, 0.5, 0.5, 0.5}
     };
-    make_cube(data, ao, light, 1, 1, 1, 1, 1, 1, x, y, z, n, w);
+    make_cube(data, ao, light, 1, 1, 1, 1, 1, 1, x, y, z, n, w, false);
     return gen_faces(10, 6, data);
 }
 
@@ -784,37 +788,13 @@ int chunk_visible(float planes[6][4], int p, int q, int miny, int maxy, int padd
     int x = p * CHUNK_SIZE - 1 - padding;
     int z = q * CHUNK_SIZE - 1 - padding;
     int d = CHUNK_SIZE + 1 + 2 * padding;
-    float points[8][3] = {
-        {x + 0, miny, z + 0},
-        {x + d, miny, z + 0},
-        {x + 0, miny, z + d},
-        {x + d, miny, z + d},
-        {x + 0, maxy, z + 0},
-        {x + d, maxy, z + 0},
-        {x + 0, maxy, z + d},
-        {x + d, maxy, z + d}
-    };
     int n = g->ortho ? 4 : 6;
     for (int i = 0; i < n; i++) {
-        int in = 0;
-        int out = 0;
-        for (int j = 0; j < 8; j++) {
-            float d =
-                planes[i][0] * points[j][0] +
-                planes[i][1] * points[j][1] +
-                planes[i][2] * points[j][2] +
-                planes[i][3];
-            if (d < 0) {
-                out++;
-            }
-            else {
-                in++;
-            }
-            if (in && out) {
-                break;
-            }
-        }
-        if (in == 0) {
+        // If the most positive corner is outside, all eight are outside.
+        const float *plane = planes[i];
+        if (plane[0] * (plane[0] > 0 ? x + d : x) +
+            plane[1] * (plane[1] > 0 ? maxy : miny) +
+            plane[2] * (plane[2] > 0 ? z + d : z) + plane[3] < 0) {
             return 0;
         }
     }
@@ -1304,7 +1284,11 @@ void compute_chunk(WorkerItem *item) {
     } END_MAP_FOR_EACH;
 
     // generate geometry
-    GLfloat *data = malloc_faces(10, faces);
+    GLfloat *data = malloc(sizeof(GLfloat) * 40 * faces);
+    if (faces && !data) {
+        perror("chunk vertices");
+        exit(1);
+    }
     int offset = 0;
     MAP_FOR_EACH(map, ex, ey, ez, ew) {
         if (ew <= 0) {
@@ -1363,15 +1347,15 @@ void compute_chunk(WorkerItem *item) {
             float rotation = simplex2(ex, ez, 4, 0.5, 2) * 360;
             make_plant(
                 data + offset, min_ao, max_light,
-                ex, ey, ez, 0.5, ew, rotation);
+                ex, ey, ez, 0.5, ew, rotation, true);
         }
         else {
             make_cube(
                 data + offset, ao, light,
                 f1, f2, f3, f4, f5, f6,
-                ex, ey, ez, 0.5, ew);
+                ex, ey, ez, 0.5, ew, true);
         }
-        offset += total * 60;
+        offset += total * 40;
     } END_MAP_FOR_EACH;
 
     free(opaque);
@@ -1390,7 +1374,8 @@ void generate_chunk(Chunk *chunk, WorkerItem *item) {
     chunk->maxy = item->maxy;
     chunk->faces = item->faces;
     del_buffer(chunk->buffer);
-    chunk->buffer = gen_faces(10, item->faces, item->data);
+    chunk->buffer = gen_buffer(sizeof(GLfloat) * 40 * item->faces, item->data);
+    free(item->data);
     gen_sign_buffer(chunk);
 }
 
@@ -1834,18 +1819,8 @@ void force_chunks(Player *player) {
 #endif
 }
 
-void ensure_chunks_worker(Player *player, Worker *worker) {
+void ensure_chunks_worker(Player *player, Worker *worker, float planes[6][4]) {
     State *s = &player->state;
-
-    float matrix[16];
-    set_matrix_3d(
-        matrix, g->width, g->height,
-        s->x, s->y, s->z, s->rx, s->ry,
-        g->fov, g->ortho, g->ortho_zoom, g->render_radius
-    );
-
-    float planes[6][4];
-    frustum_planes(planes, g->render_radius, matrix);
 
     const int p = chunked(s->x);
     const int q = chunked(s->z);
@@ -1979,7 +1954,7 @@ void ensure_chunks_worker(Player *player, Worker *worker) {
 }
 
 
-void ensure_chunks(Player *player) {
+void ensure_chunks(Player *player, float planes[6][4]) {
     if (player == NULL || g == NULL) {
         return;
     }
@@ -1999,7 +1974,7 @@ void ensure_chunks(Player *player) {
 
         mtx_lock(&worker->mtx);
         if (worker->state == WORKER_IDLE) {
-            ensure_chunks_worker(player, worker);
+            ensure_chunks_worker(player, worker, planes);
         }
         mtx_unlock(&worker->mtx);
     }
@@ -2221,7 +2196,6 @@ static bool survival_synced;
 int render_chunks(Attrib *attrib, Player *player) {
     int result = 0;
     State *s = &player->state;
-    ensure_chunks(player);
     int p = chunked(s->x);
     int q = chunked(s->z);
     float light = get_daylight() * (1.0f - 0.45f * atmosphere.storm);
@@ -2231,6 +2205,7 @@ int render_chunks(Attrib *attrib, Player *player) {
         s->x, s->y, s->z, s->rx, s->ry, g->fov, g->ortho, g->ortho_zoom, g->render_radius);
     float planes[6][4];
     frustum_planes(planes, g->render_radius, matrix);
+    ensure_chunks(player, planes);
     glUseProgram(attrib->program);
     glUniformMatrix4fv(attrib->matrix, 1, GL_FALSE, matrix);
     glUniform3f(attrib->camera, s->x, s->y, s->z);
@@ -2450,7 +2425,8 @@ void render_cover(Attrib *attrib, Player *player) {
 }
 
 static GLuint crosshair_buffer;
-static int crosshair_width, crosshair_height, crosshair_scale;
+static int crosshair_width, crosshair_height;
+static float crosshair_scale;
 static GLuint pickaxe_buffers[5];
 static int pickaxe_counts[5];
 static GLuint heart_buffers[2];
@@ -2774,7 +2750,8 @@ static void render_chat_bubbles(Attrib *box, Attrib *text, Player *camera) {
 typedef struct {
     GLuint buffer;
     uint32_t count;
-    int item, width, height, scale, length;
+    int item, width, height, length;
+    float scale;
 } ItemCountBuffer;
 static ItemCountBuffer item_count_buffers[NUM_INVENTORY_VISIBLE];
 
@@ -3897,10 +3874,10 @@ void on_mouse_button(GLFWwindow *window, int button, int action, int mods) {
 
 static Attrib block_attrib = {0};
 
-static void use_craft_atlas(bool enabled) {
+static void use_craft_atlas(int grid) {
     glUseProgram(block_attrib.program);
-    glUniform1i(glGetUniformLocation(block_attrib.program, "craft_enabled"), enabled);
-    glUniform1i(glGetUniformLocation(block_attrib.program, "craft_sampler"), enabled ? 5 : 0);
+    glUniform1f(glGetUniformLocation(block_attrib.program, "craft_grid"), grid);
+    glUniform1i(glGetUniformLocation(block_attrib.program, "craft_sampler"), grid ? 5 : 0);
 }
 
 void on_file_drop(GLFWwindow *window, int count, const char **paths) {
@@ -3920,18 +3897,18 @@ void on_file_drop(GLFWwindow *window, int count, const char **paths) {
         } else if (strcmp(base, "sign.png") == 0) {
             load_sign_texture(path);
         } else if (strcmp(base, "craft.png") == 0) {
-            if (load_craft_texture(path)) {
-                use_craft_atlas(true);
+            if (load_craft_texture(path, 16)) {
+                use_craft_atlas(16);
             }
         } else if (strcmp(base, "texture.png") == 0) {
             load_main_texture(paths[i]);
-            use_craft_atlas(false);
+            use_craft_atlas(0);
         } else if (strcmp(base, "terrain.png") == 0 || strcmp(ext, ".png") == 0) {
             load_block_texture(paths[i]);
-            use_craft_atlas(false);
+            use_craft_atlas(0);
         } else if (strcmp(ext, ".zip") == 0) {
             load_zipped_textures(paths[i]);
-            use_craft_atlas(false);
+            use_craft_atlas(0);
         } else {
             printf("unknown file type (%s) dropped: %s\n", ext, path);
         }
@@ -4806,8 +4783,10 @@ int main(int argc, char **argv) {
     block_attrib.torch = glGetUniformLocation(program, "torch");
     block_attrib.camera = glGetUniformLocation(program, "camera");
     block_attrib.timer = glGetUniformLocation(program, "timer");
-    if (access("textures/craft.png", F_OK) == 0 && load_craft_texture("textures/craft.png")) {
-        use_craft_atlas(true);
+    if (access("textures/craft.png", F_OK) == 0 && load_craft_texture("textures/craft.png", 16)) {
+        use_craft_atlas(16);
+    } else if (load_craft_texture("textures/terrain-hd.png", 4)) {
+        use_craft_atlas(4);
     }
 
     program = load_program(

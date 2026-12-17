@@ -1,5 +1,5 @@
 #ifdef GL_ES
-precision mediump float;
+precision highp float;
 #endif
 
 uniform mat4 matrix;
@@ -16,6 +16,8 @@ void main() {
     float s = sin(angle);
     float c = cos(angle);
     vec2 rotated = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
-    gl_Position = matrix * vec4(origin + (rotated + pivot) * size, 0.0, 1.0);
+    vec2 screen = origin + (rotated + pivot) * size;
+    if (angle == 0.0) screen = floor(screen + 0.5);
+    gl_Position = matrix * vec4(screen, 0.0, 1.0);
     pixel_color = color;
 }
