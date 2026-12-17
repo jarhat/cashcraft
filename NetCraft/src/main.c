@@ -1498,7 +1498,7 @@ static Map terrain;
 static int terrain_row;
 static MeshJob mesh;
 static WorkerItem meshing;
-static unsigned mesh_size;
+static Map mesh_snapshot;
 static bool streamed_this_frame;
 
 static void discard_terrain(void) {
@@ -1522,6 +1522,8 @@ static bool prepare_terrain(int p, int q, double deadline) {
 
 static void cancel_mesh(void) {
     free_mesh_job(&mesh);
+    map_free(&mesh_snapshot);
+    mesh_snapshot = (Map){0};
     free(meshing.data);
     meshing = (WorkerItem){0};
 }
@@ -1530,12 +1532,17 @@ static void advance_mesh(Chunk *chunk, double deadline) {
     // Deletion compacts the array, so refresh all map pointers after a yield.
     bind_chunk_maps(&meshing, chunk);
     if (!mesh.opaque) {
-        mesh_size = chunk->map.size;
+        // Edits can resize the live map between slices. Finish this snapshot
+        // without restarting; edits leave the chunk dirty for the next pass.
+        map_copy(&mesh_snapshot, &chunk->map);
         chunk->dirty = false;
     }
+    meshing.block_maps[1][1] = &mesh_snapshot;
     do {
         if (mesh_step(&meshing, &mesh)) {
             generate_chunk(chunk, &meshing);
+            map_free(&mesh_snapshot);
+            mesh_snapshot = (Map){0};
             meshing = (WorkerItem){0};
             return;
         }
@@ -1766,6 +1773,31 @@ static void create_candidate_chunk(int p, int q) {
 #endif
 }
 
+#ifdef __EMSCRIPTEN__
+// Look one chunk beyond the player's collision footprint, even when the
+// camera is following someone else. Distance to the edge matters more than
+// heading: the player can strafe or back up while turning.
+static bool next_collision_chunk(ChunkCandidate *next) {
+    State *s = &g->players->state;
+    int p = chunked(s->x), q = chunked(s->z);
+    bool found = false;
+    for (int a = p - 1; a <= p + 1; a++) {
+        for (int b = q - 1; b <= q + 1; b++) {
+            Chunk *chunk = find_chunk(a, b);
+            if (chunk && !(online_ready && chunk->needs_resync)) continue;
+            float dx = fmaxf(0, fabsf(s->x + 0.5f - (a + 0.5f) * CHUNK_SIZE) - CHUNK_SIZE / 2);
+            float dz = fmaxf(0, fabsf(s->z + 0.5f - (b + 0.5f) * CHUNK_SIZE) - CHUNK_SIZE / 2);
+            float distance = dx * dx + dz * dz;
+            if (!found || distance < next->priority) {
+                *next = (ChunkCandidate){a, b, distance};
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+#endif
+
 /*
  * Call every frame for the local player.
  * Reuse existing chunks and schedule one job on web or a batch on desktop.
@@ -1878,10 +1910,18 @@ void force_chunks(Player *player) {
     // Share one soft streaming budget across the main and inset views.
     if (streamed_this_frame) return;
     double deadline = emscripten_get_now() + 3.0;
-    if (mesh.opaque) {
+    Chunk *resync = NULL;
+    const ChunkCandidate *missing = NULL;
+    ChunkCandidate collision;
+    bool urgent = next_collision_chunk(&collision) &&
+        (!online_ready || syncing_chunk_count() < MAX_SYNCING_CHUNKS);
+    if (urgent) {
+        resync = find_chunk(collision.p, collision.q);
+        if (!resync) missing = &collision;
+    }
+    if (!urgent && mesh.opaque) {
         Chunk *chunk = find_chunk(meshing.p, meshing.q);
-        if (chunk && chunk_is_ready(chunk) &&
-            (mesh.phase == MESH_VERTICES || (!chunk->dirty && mesh_size == chunk->map.size))) {
+        if (chunk && chunk_is_ready(chunk)) {
             streamed_this_frame = true;
             advance_mesh(chunk, deadline);
             return;
@@ -1889,25 +1929,30 @@ void force_chunks(Player *player) {
         if (chunk) chunk->dirty = true;
         cancel_mesh();
     }
-    Chunk *resync = NULL;
-    const ChunkCandidate *missing = NULL;
-    for (int i = 0; i < candidate_count; ++i) {
+    Chunk *rebuild = NULL;
+    for (int i = 0; !urgent && i < candidate_count; ++i) {
         Chunk *chunk = find_chunk(candidates[i].p, candidates[i].q);
         if (!chunk) {
             if (!missing) missing = &candidates[i];
         } else if (chunk->dirty && chunk_is_ready(chunk)) {
-            streamed_this_frame = true;
-            advance_mesh(chunk, deadline);
-            return;
+            if (!rebuild) rebuild = chunk;
+            if (!chunk->buffer && chunk_distance(chunk, center_p, center_q) <= 1) {
+                rebuild = chunk;
+                break;
+            }
         } else if (!resync && chunk->needs_resync && online_ready) {
             resync = chunk;
         }
     }
 
-    if (resync && syncing_chunk_count() < MAX_SYNCING_CHUNKS) {
+    if (rebuild) {
+        streamed_this_frame = true;
+        advance_mesh(rebuild, deadline);
+    } else if (resync && syncing_chunk_count() < MAX_SYNCING_CHUNKS) {
         Chunk *chunk = resync;
         streamed_this_frame = true;
         if (!prepare_terrain(chunk->p, chunk->q, deadline)) return;
+        if (mesh.opaque && meshing.p == chunk->p && meshing.q == chunk->q) cancel_mesh();
         chunk->needs_resync = 0;
         if (chunk->lights.size) dirty_light_neighbors(chunk);
         map_free(&chunk->map);

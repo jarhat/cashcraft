@@ -50,8 +50,10 @@ See below to run from source.
 ### Web builds
 
 Browser terrain generation and meshing share a soft 3 ms budget per frame
-across both views. The previous mesh stays visible until its replacement is
-complete. Spawn and teleport still load the destination height immediately.
+across both views. Nearby collision maps load ahead of mesh rebuilds, even
+when looking away from the direction of travel. The previous mesh stays
+visible until its replacement is complete. Spawn and teleport still load
+the destination height immediately.
 The budget is not a frame-time guarantee: individual work steps, GPU uploads
 and rendering can take longer.
 
