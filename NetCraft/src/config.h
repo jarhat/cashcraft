@@ -74,6 +74,7 @@
 
 // advanced parameters
 #ifdef __EMSCRIPTEN__
+#define HORIZON_RADIUS 12
 #define CREATE_CHUNK_RADIUS 6
 #define RENDER_CHUNK_RADIUS 6
 #define DELETE_CHUNK_RADIUS 8

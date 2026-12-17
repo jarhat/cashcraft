@@ -1,6 +1,13 @@
 #ifndef _map_h_
 #define _map_h_
 
+#include <stdbool.h>
+#include "config.h"
+#include "worldgen/world.h"
+
+#define BLOCK_WIDTH (CHUNK_SIZE + 2)
+#define BLOCK_LAYER (BLOCK_WIDTH * BLOCK_WIDTH)
+#define BLOCK_HEIGHT (WORLD_MAX_Y - WORLD_MIN_Y + 1)
 #define MAP_XZ_MAX 127
 #define MAP_Y_MAX 511
 #define EMPTY_ENTRY(entry) (!(entry)->e.used)
@@ -10,10 +17,9 @@
 
 #define MAP_FOR_RANGE(map, first, end, ex, ey, ez, ew) \
     for (unsigned int i = (first); i < (end); i++) { \
-        MapEntry *entry = map->data + i; \
-        if (EMPTY_ENTRY(entry)) { \
-            continue; \
-        } \
+        MapEntry packed; \
+        const MapEntry *entry = map_entry(map, i, &packed); \
+        if (!entry) continue; \
         int ex = entry->e.x + map->dx; \
         int ey = entry->e.y + map->dy; \
         int ez = entry->e.z + map->dz; \
@@ -39,8 +45,26 @@ typedef struct {
     unsigned int mask;
     unsigned int size;
     MapEntry *data;
+    signed char *blocks;
 } Map;
 
+// Terrain uses implicit coordinates, while sparse light maps use hash slots.
+static inline const MapEntry *map_entry(const Map *map, unsigned i, MapEntry *packed) {
+    if (!map->blocks) {
+        const MapEntry *entry = map->data + i;
+        return EMPTY_ENTRY(entry) ? 0 : entry;
+    }
+    int w = map->blocks[i];
+    if (!w) return 0;
+    packed->e.x = i / BLOCK_WIDTH % BLOCK_WIDTH;
+    packed->e.y = i / BLOCK_LAYER;
+    packed->e.z = i % BLOCK_WIDTH;
+    packed->e.w = w;
+    packed->e.used = 1;
+    return packed;
+}
+
+void map_alloc_blocks(Map *map, int p, int q);
 void map_alloc(Map *map, int dx, int dy, int dz, int mask);
 void map_free(Map *map);
 void map_copy(Map *dst, Map *src);

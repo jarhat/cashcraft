@@ -793,7 +793,7 @@ int chunk_visible(float planes[6][4], int p, int q, int miny, int maxy, int padd
         // If the most positive corner is outside, all eight are outside.
         const float *plane = planes[i];
         if (plane[0] * (plane[0] > 0 ? x + d : x) +
-            plane[1] * (plane[1] > 0 ? maxy : miny) +
+            plane[1] * (plane[1] > 0 ? maxy + 0.5f : miny - 0.5f) +
             plane[2] * (plane[2] > 0 ? z + d : z) + plane[3] < 0) {
             return 0;
         }
@@ -1518,14 +1518,16 @@ void request_chunk(int p, int q) {
     client_chunk(p, q, key ? key : -1);
 }
 
-// Reserve for the typical column count at half load instead of rehashing
-// the whole terrain several times on the browser render thread.
 static void alloc_terrain_map(Map *map, int p, int q) {
+#ifdef __EMSCRIPTEN__
+    map_alloc_blocks(map, p, q);
+#else
     int x = p * CHUNK_SIZE, z = q * CHUNK_SIZE;
     Biome biome;
     int water;
     int height = world_surface(x + CHUNK_SIZE / 2, z + CHUNK_SIZE / 2, &biome, &water);
     map_alloc(map, x - 1, WORLD_MIN_Y, z - 1, height >= 60 ? 0x3ffff : 0x1ffff);
+#endif
 }
 
 #ifdef __EMSCRIPTEN__
@@ -1537,6 +1539,21 @@ static MeshJob mesh;
 static WorkerItem meshing;
 static Map mesh_snapshot;
 static bool streamed_this_frame;
+static float travel_x, travel_z;
+
+#define HORIZON_SIDE (2 * HORIZON_RADIUS + 1)
+static Chunk horizon[HORIZON_SIDE][HORIZON_SIDE];
+static int horizon_radius;
+
+static void clear_horizon(void) {
+    for (int i = 0; i < HORIZON_SIDE; i++) {
+        for (int j = 0; j < HORIZON_SIDE; j++) {
+            Chunk *tile = &horizon[i][j];
+            if (tile->buffer) del_buffer(tile->buffer);
+            tile->buffer = 0;
+        }
+    }
+}
 
 static void discard_terrain(void) {
     map_free(&terrain);
@@ -1544,7 +1561,7 @@ static void discard_terrain(void) {
 }
 
 static bool prepare_terrain(int p, int q, double deadline) {
-    if (!terrain.data || terrain.dx != p * CHUNK_SIZE - 1 || terrain.dz != q * CHUNK_SIZE - 1) {
+    if (!terrain.blocks || terrain.dx != p * CHUNK_SIZE - 1 || terrain.dz != q * CHUNK_SIZE - 1) {
         discard_terrain();
         alloc_terrain_map(&terrain, p, q);
         terrain_row = -1;
@@ -1688,6 +1705,8 @@ void delete_chunks() {
 
 void delete_all_chunks() {
 #ifdef __EMSCRIPTEN__
+    clear_horizon();
+    travel_x = travel_z = 0;
     cancel_mesh();
     discard_terrain();
 #endif
@@ -1815,6 +1834,7 @@ static void create_candidate_chunk(int p, int q) {
 
 #ifdef __EMSCRIPTEN__
 static void browser_view_distance(bool touch) {
+    horizon_radius = touch ? 8 : HORIZON_RADIUS;
     g->create_radius = touch ? 4 : CREATE_CHUNK_RADIUS;
     g->render_radius = touch ? 4 : RENDER_CHUNK_RADIUS;
     g->delete_radius = touch ? 6 : DELETE_CHUNK_RADIUS;
@@ -1827,20 +1847,145 @@ static float chunk_distance_squared(const State *s, int p, int q) {
     return dx * dx + dz * dz;
 }
 
+static Chunk *horizon_slot(int p, int q) {
+    return &horizon[(p % HORIZON_SIDE + HORIZON_SIDE) % HORIZON_SIDE]
+                   [(q % HORIZON_SIDE + HORIZON_SIDE) % HORIZON_SIDE];
+}
+
+// Only the surface is sampled. Shared world-space corner heights join
+// adjacent tiles; skirts cover transitions to the full voxel mesh.
+static void build_horizon_tile(Chunk *tile, int p, int q) {
+    enum { cells = 4, step = CHUNK_SIZE / cells, faces = cells * cells + 4 * cells };
+    GLfloat data[faces * 40];
+    float ao[6][4] = {{0}}, lights[6][4] = {{0}};
+    int height[cells + 1][cells + 1], material[cells + 1][cells + 1];
+    int base_x = p * CHUNK_SIZE, base_z = q * CHUNK_SIZE;
+    int peak = WORLD_MIN_Y;
+    for (int i = 0; i <= cells; i++) {
+        for (int j = 0; j <= cells; j++) {
+            Biome biome;
+            int water;
+            int h = world_surface(base_x + i * step, base_z + j * step, &biome, &water);
+            height[i][j] = water ? WORLD_LAKE_LEVEL : h;
+            material[i][j] = water ? Item_WATER : biome == Biome_DESERT ? Item_SAND :
+                biome == Biome_TAIGA ? Item_SNOW : Item_GRASS;
+            peak = MAX(peak, height[i][j]);
+        }
+    }
+    int offset = 0;
+    for (int i = 0; i < cells; i++) {
+        for (int j = 0; j < cells; j++) {
+            float x = base_x + i * step + step / 2 - 0.5f;
+            float z = base_z + j * step + step / 2 - 0.5f;
+            int left = i == 0, right = i == cells - 1, front = j == 0, back = j == cells - 1;
+            make_cube(data + offset, ao, lights, left, right, 1, 0, front, back,
+                x, 0, z, step / 2, material[i][j], true);
+            int count = 4 * (1 + left + right + front + back);
+            for (int v = 0; v < count; v++, offset += 10) {
+                GLfloat *vertex = data + offset;
+                int h = height[i + (vertex[0] > x)][j + (vertex[2] > z)];
+                vertex[1] = vertex[1] > 0 ? h + 0.5f : h - step * 2;
+            }
+        }
+    }
+    if (tile->buffer) del_buffer(tile->buffer);
+    tile->p = p;
+    tile->q = q;
+    tile->miny = WORLD_MIN_Y;
+    tile->maxy = peak;
+    tile->faces = faces;
+    tile->buffer = gen_buffer(sizeof(data), data);
+}
+
+static bool detailed[HORIZON_SIDE][HORIZON_SIDE];
+
+static void update_horizon(Player *player, float planes[6][4], int radius) {
+    State *s = &player->state;
+    int p = chunked(s->x), q = chunked(s->z);
+    memset(detailed, 0, sizeof(detailed));
+    for (int i = 0; i < g->chunk_count; i++) {
+        Chunk *chunk = &g->chunks[i];
+        if (chunk->buffer && chunk_distance(chunk, p, q) <= MIN(radius, g->render_radius)) {
+            detailed[chunk->p - p + radius][chunk->q - q + radius] = true;
+        }
+    }
+    float vx = sinf(s->rx), vz = -cosf(s->rx);
+    float speed = hypotf(travel_x, travel_z);
+    if (player == g->players && speed >= 10) {
+        vx = travel_x / speed;
+        vz = travel_z / speed;
+    }
+    double deadline = emscripten_get_now() + 1.0;
+    ChunkCandidate pending[HORIZON_SIDE * HORIZON_SIDE];
+    int count = 0;
+    for (int dp = -radius; dp <= radius; dp++) {
+        for (int dq = -radius; dq <= radius; dq++) {
+            int a = p + dp, b = q + dq;
+            Chunk *tile = horizon_slot(a, b);
+            if (tile->buffer && tile->p == a && tile->q == b) continue;
+            if (chunk_distance_squared(s, a, b) > radius * radius * CHUNK_SIZE * CHUNK_SIZE) continue;
+            float priority = sqrtf(dp * dp + dq * dq) - 0.45f * (dp * vx + dq * vz);
+            if (detailed[dp + radius][dq + radius]) priority += 30;
+            else if (!dp && !dq) priority -= 40;
+            else if (ABS(dp) <= 1 && ABS(dq) <= 1) priority -= 20;
+            else if (!chunk_visible(planes, a, b, WORLD_MIN_Y, WORLD_MAX_Y, 0)) priority += 5;
+            pending[count++] = (ChunkCandidate){a, b, priority};
+        }
+    }
+    // Select only the small batch that can be uploaded this frame.
+    for (int i = 0; i < count && i < 12; i++) {
+        int best = i;
+        for (int j = i + 1; j < count; j++) {
+            if (pending[j].priority < pending[best].priority) best = j;
+        }
+        int a = pending[best].p, b = pending[best].q;
+        pending[best] = pending[i];
+        build_horizon_tile(horizon_slot(a, b), a, b);
+        if (emscripten_get_now() >= deadline) break;
+    }
+}
+
+static int draw_horizon(Attrib *attrib, Player *player, float planes[6][4], int radius, float range) {
+    State *s = &player->state;
+    int p = chunked(s->x), q = chunked(s->z), faces = 0;
+    for (int dp = -radius; dp <= radius; dp++) {
+        for (int dq = -radius; dq <= radius; dq++) {
+            if (detailed[dp + radius][dq + radius]) continue;
+            int a = p + dp, b = q + dq;
+            Chunk *tile = horizon_slot(a, b);
+            if (!tile->buffer || tile->p != a || tile->q != b) continue;
+            if (chunk_distance_squared(s, a, b) > range * range) continue;
+            if ((ABS(dp) > 1 || ABS(dq) > 1) &&
+                !chunk_visible(planes, a, b, tile->miny, tile->maxy, 0)) continue;
+            draw_chunk(attrib, tile);
+            faces += tile->faces;
+        }
+    }
+    return faces;
+}
+
 // Look one chunk beyond the player's collision footprint, even when the
 // camera is following someone else. Distance to the edge matters more than
 // heading: the player can strafe or back up while turning.
 static bool next_collision_chunk(ChunkCandidate *next) {
     State *s = &g->players->state;
+    State ahead = *s;
+    ahead.x += 0.5f * travel_x;
+    ahead.z += 0.5f * travel_z;
     int p = chunked(s->x), q = chunked(s->z);
     bool found = false;
+    float best = INFINITY;
     for (int a = p - 1; a <= p + 1; a++) {
         for (int b = q - 1; b <= q + 1; b++) {
             Chunk *chunk = find_chunk(a, b);
             if (chunk && !(online_ready && chunk->needs_resync)) continue;
             float distance = chunk_distance_squared(s, a, b);
-            if (!found || distance < next->priority) {
+            float predicted = chunk_distance_squared(&ahead, a, b);
+            // Current contact wins, then favor the next half-second of travel.
+            float score = distance < 1 ? distance : 1 + MIN(distance, predicted);
+            if (score < best) {
                 *next = (ChunkCandidate){a, b, distance};
+                best = score;
                 found = true;
             }
         }
@@ -1865,7 +2010,11 @@ void force_chunks(Player *player) {
     static int candidate_count = 0;
     static int last_p, last_q, last_radius, last_heading, last_ortho;
     static bool candidates_valid = false;
-    int heading = (int)floorf((s->rx + PI / 16) / (PI / 8));
+    float direction = s->rx;
+    if (player == g->players && hypotf(travel_x, travel_z) >= 10) {
+        direction = atan2f(travel_x, -travel_z);
+    }
+    int heading = (int)floorf((direction + PI / 16) / (PI / 8));
     bool rebuild_candidates = !candidates_valid || center_p != last_p ||
         center_q != last_q || g->create_radius != last_radius || heading != last_heading ||
         g->ortho != last_ortho;
@@ -1979,7 +2128,7 @@ void force_chunks(Player *player) {
             (!online_ready || syncing_chunk_count() < MAX_SYNCING_CHUNKS);
         // Draw the spawn surface before filling the whole ring, unless the
         // player is already approaching a missing collision boundary.
-        const float collision_margin = 4.0f;
+        float collision_margin = 4.0f + 0.5f * hypotf(travel_x, travel_z);
         if (urgent && collision.priority > collision_margin * collision_margin && player == g->players) {
             Chunk *center = find_chunk(center_p, center_q);
             if (center && !center->buffer && chunk_is_ready(center) &&
@@ -2010,7 +2159,7 @@ void force_chunks(Player *player) {
             Chunk *chunk = find_chunk(candidates[i].p, candidates[i].q);
             if (!chunk) {
                 // Finish an in-range partial map even when the camera turns.
-                if (!missing || (terrain.data && terrain.dx == candidates[i].p * CHUNK_SIZE - 1 &&
+                if (!missing || (terrain.blocks && terrain.dx == candidates[i].p * CHUNK_SIZE - 1 &&
                     terrain.dz == candidates[i].q * CHUNK_SIZE - 1)) missing = &candidates[i];
             } else if (chunk->dirty && chunk_is_ready(chunk)) {
                 if (!rebuild) rebuild = chunk;
@@ -2479,20 +2628,29 @@ int render_chunks(Attrib *attrib, Player *player) {
     int p = chunked(s->x);
     int q = chunked(s->z);
     float light = get_daylight() * (1.0f - 0.45f * atmosphere.storm);
+    int radius = g->render_radius;
+#ifdef __EMSCRIPTEN__
+    bool preview = !g->ortho && player == g->players + g->observe1 &&
+        horizon_radius >= radius;
+    if (preview) radius = horizon_radius;
+#endif
     float matrix[16];
     set_matrix_3d(
         matrix, g->width, g->height,
-        s->x, s->y, s->z, s->rx, s->ry, g->fov, g->ortho, g->ortho_zoom, g->render_radius);
+        s->x, s->y, s->z, s->rx, s->ry, g->fov, g->ortho, g->ortho_zoom, radius);
     float planes[6][4];
-    frustum_planes(planes, g->render_radius, matrix);
+    frustum_planes(planes, radius, matrix);
     ensure_chunks(player, planes);
+#ifdef __EMSCRIPTEN__
+    if (preview) update_horizon(player, planes, radius);
+#endif
     glUseProgram(attrib->program);
     glUniformMatrix4fv(attrib->matrix, 1, GL_FALSE, matrix);
     glUniform3f(attrib->camera, s->x, s->y, s->z);
     glUniform1i(attrib->sampler, 0);
     glUniform1i(attrib->extra1, 2);
     glUniform1f(attrib->extra2, light);
-    float fog_distance = g->render_radius * CHUNK_SIZE * (1.0f - 0.38f * atmosphere.storm);
+    float fog_distance = radius * CHUNK_SIZE * (1.0f - 0.38f * atmosphere.storm);
     glUniform1f(attrib->extra3, fog_distance);
     glUniform2f(attrib->weather, atmosphere.storm, atmosphere.celebration);
     int held = player == g->players && g->item_index >= 0 && g->item_index < inventory_item_count
@@ -2517,7 +2675,7 @@ int render_chunks(Attrib *attrib, Player *player) {
         float range = fog_distance + (chunk->maxy >= 128 ? drift : 0);
         if (!g->ortho && chunk_distance_squared(s, chunk->p, chunk->q) > range * range) continue;
 #endif
-        if (!chunk_visible(
+        if (chunk_distance(chunk, p, q) > 1 && !chunk_visible(
             planes, chunk->p, chunk->q, chunk->miny, chunk->maxy, chunk->maxy >= 128 ? drift : 0))
         {
             continue;
@@ -2525,6 +2683,9 @@ int render_chunks(Attrib *attrib, Player *player) {
         draw_chunk(attrib, chunk);
         result += chunk->faces;
     }
+#ifdef __EMSCRIPTEN__
+    if (preview) result += draw_horizon(attrib, player, planes, radius, fog_distance);
+#endif
     end_chunks(attrib);
     return result;
 }
@@ -3470,6 +3631,9 @@ void parse_command(const char *buffer, bool forward) {
             g->create_radius = radius;
             g->render_radius = radius;
             g->delete_radius = radius + 4;
+#ifdef __EMSCRIPTEN__
+            horizon_radius = MIN(radius, HORIZON_RADIUS);
+#endif
         }
         else {
             add_message("Viewing distance must be between 1 and 24.");
@@ -4359,6 +4523,10 @@ void handle_movement(double dt) {
     float speed = g->flying ? 20 : swimming ? 3 : 5;
     if (sprinting && !swimming) speed *= 2;
     if (crouching && !g->flying && !swimming) speed /= 2;
+#ifdef __EMSCRIPTEN__
+    travel_x = vx * speed;
+    travel_z = vz * speed;
+#endif
     int estimate = roundf(sqrtf(
         powf(vx * speed, 2) +
         powf(vy * speed + ABS(dy) * 2, 2) +
@@ -4384,7 +4552,7 @@ void handle_movement(double dt) {
         s->y += vy + dy * ut;
         s->z += vz;
 #ifdef __EMSCRIPTEN__
-        if (g->mode == MODE_ONLINE) {
+        if (g->mode == MODE_ONLINE || !g->noclip) {
             bool ready = true;
             for (int dx = -1; dx <= 1 && ready; dx += 2) {
                 for (int dz = -1; dz <= 1; dz += 2) {
@@ -4628,6 +4796,7 @@ void parse_buffer(char *buffer, int len) {
         if (line[0] == 'W' && sscanf(line, "WG,%d", &value) == 1) {
 #ifdef __EMSCRIPTEN__
             discard_terrain();
+            clear_horizon();
 #endif
             world_set_legacy_radius(value);
         }

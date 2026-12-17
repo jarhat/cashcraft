@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <string.h>
+#include <stdio.h>
 #include "map.h"
 
 #ifdef __clang__
@@ -24,6 +25,7 @@ int hash(int x, int y, int z) {
 }
 
 void map_alloc(Map *map, int dx, int dy, int dz, int mask) {
+    map->blocks = NULL;
     map->dx = dx;
     map->dy = dy;
     map->dz = dz;
@@ -32,21 +34,62 @@ void map_alloc(Map *map, int dx, int dy, int dz, int mask) {
     map->data = (MapEntry *)calloc(map->mask + 1, sizeof(MapEntry));
 }
 
+void map_alloc_blocks(Map *map, int p, int q) {
+    // Most terrain (including clouds) fits below world Y=133. Allocate
+    // the upper layers only when a mountain or player edit reaches them.
+    unsigned bytes = BLOCK_LAYER * (133 - WORLD_MIN_Y);
+    *map = (Map){.dx = p * CHUNK_SIZE - 1, .dy = WORLD_MIN_Y,
+        .dz = q * CHUNK_SIZE - 1, .mask = bytes - 1, .blocks = calloc(bytes, 1)};
+    if (!map->blocks) {
+        perror("terrain blocks");
+        exit(1);
+    }
+}
+
 void map_free(Map *map) {
     free(map->data);
+    free(map->blocks);
 }
 
 void map_copy(Map *dst, Map *src) {
-    dst->dx = src->dx;
-    dst->dy = src->dy;
-    dst->dz = src->dz;
-    dst->mask = src->mask;
-    dst->size = src->size;
-    dst->data = (MapEntry *)calloc(dst->mask + 1, sizeof(MapEntry));
-    memcpy(dst->data, src->data, (dst->mask + 1) * sizeof(MapEntry));
+    *dst = *src;
+    size_t bytes = (src->mask + 1) * (src->blocks ? 1 : sizeof(MapEntry));
+    void *copy = malloc(bytes);
+    if (!copy) {
+        perror("chunk snapshot");
+        exit(1);
+    }
+    if (src->blocks) dst->blocks = memcpy(copy, src->blocks, bytes);
+    else dst->data = memcpy(copy, src->data, bytes);
 }
 
 bool map_set(Map *map, int x, int y, int z, int w) {
+    if (map->blocks) {
+        x -= map->dx;
+        y -= map->dy;
+        z -= map->dz;
+        if ((unsigned)x >= BLOCK_WIDTH || (unsigned)y >= BLOCK_HEIGHT ||
+            (unsigned)z >= BLOCK_WIDTH || w < -128 || w > 127) return false;
+        unsigned i = y * BLOCK_LAYER + x * BLOCK_WIDTH + z;
+        if (i > map->mask) {
+            if (!w) return false;
+            unsigned bytes = BLOCK_LAYER * BLOCK_HEIGHT;
+            signed char *blocks = realloc(map->blocks, bytes);
+            if (!blocks) {
+                perror("upper terrain layers");
+                exit(1);
+            }
+            memset(blocks + map->mask + 1, 0, bytes - map->mask - 1);
+            map->blocks = blocks;
+            map->mask = bytes - 1;
+        }
+        int old = map->blocks[i];
+        if (old == w) return false;
+        if (!old) map->size++;
+        if (!w) map->size--;
+        map->blocks[i] = w;
+        return true;
+    }
     unsigned int index = hash(x, y, z) & map->mask;
     x -= map->dx;
     y -= map->dy;
@@ -85,6 +128,15 @@ bool map_set(Map *map, int x, int y, int z, int w) {
 }
 
 int map_get(Map *map, int x, int y, int z) {
+    if (map->blocks) {
+        x -= map->dx;
+        y -= map->dy;
+        z -= map->dz;
+        if ((unsigned)x >= BLOCK_WIDTH || (unsigned)y >= BLOCK_HEIGHT ||
+            (unsigned)z >= BLOCK_WIDTH) return 0;
+        unsigned i = y * BLOCK_LAYER + x * BLOCK_WIDTH + z;
+        return i <= map->mask ? map->blocks[i] : 0;
+    }
     unsigned int index = hash(x, y, z) & map->mask;
     x -= map->dx;
     y -= map->dy;
@@ -103,7 +155,7 @@ int map_get(Map *map, int x, int y, int z) {
 }
 
 void map_grow(Map *map) {
-    Map new_map;
+    Map new_map = {0};
     new_map.dx = map->dx;
     new_map.dy = map->dy;
     new_map.dz = map->dz;

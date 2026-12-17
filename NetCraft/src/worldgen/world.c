@@ -91,7 +91,7 @@ static int terrain_height(int x, int z) {
     return h < 1 ? 1 : h;
 }
 
-static const int lake_level = 43;
+static const int lake_level = WORLD_LAKE_LEVEL;
 
 static float lake_radius(int x, int z) {
     float east_x = (float)x - 80, east_z = z;

@@ -50,16 +50,22 @@ See below to run from source.
 ### Web builds
 
 Browser terrain generation and meshing share a soft 3 ms budget per frame
-across both views. Nearby collision maps load ahead of mesh rebuilds, even
+across both views. Browser block maps use one signed byte per cell, with
+upper layers allocated on demand. Light sources remain sparse. Nearby
+collision maps anticipate half a second of travel and load ahead of rebuilds, even
 when looking away from the direction of travel. The previous mesh stays
 visible until its replacement is complete. Spawn and teleport load the
 destination height immediately and can display the first surface before
 the surrounding ring finishes loading. Chunks without nearby light sources
 read only the neighboring edge columns for shading and face visibility.
-Beyond the collision ring, terrain in front of the camera loads first.
-Clear-weather fog reaches 6 chunks (192 blocks) by default, or 4 chunks
-(128 blocks) on coarse-pointer devices. Use `/view 4` to reduce the range
-on a desktop with limited graphics memory.
+Beyond the collision ring, terrain loads toward the camera heading or,
+when sprinting or flying, the direction of travel. Full terrain reaches
+6 chunks on desktop and 4 on coarse-pointer devices. The main perspective
+view also spends up to 1 ms per frame (soft budget) generating low-detail
+surface previews to 12 chunks (384 blocks) or 8 chunks (256 blocks),
+respectively. These approximate the natural landscape, not edits or caves.
+They never supply collisions and disappear when a detailed mesh is ready.
+Use `/view 4` to limit both layers to four chunks.
 The budget is not a frame-time guarantee: individual work steps, GPU uploads
 and rendering can take longer.
 
