@@ -168,6 +168,44 @@ void load_main_texture(const char *path) {
     load_png_texture(path);
 }
 
+bool load_craft_texture(const char *path) {
+    static GLuint texture;
+    unsigned char *data = NULL;
+    unsigned width, height;
+    unsigned error = lodepng_decode32_file(&data, &width, &height, path);
+    if (error) {
+        fprintf(stderr, "%s: %s\n", path, lodepng_error_text(error));
+        free(data);
+        return false;
+    }
+    GLint limit;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+    if (width != 4096 || height != 4096 || limit < 4096) {
+        fprintf(stderr, "%s: expected 4096x4096, got %ux%u (GPU limit %d)\n", path, width, height, limit);
+        free(data);
+        return false;
+    }
+    flip_image_vertical(data, width, height);
+    if (!texture) {
+        glGenTextures(1, &texture);
+    }
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    free(data);
+    glActiveTexture(GL_TEXTURE0);
+    GLenum status = glGetError();
+    if (status != GL_NO_ERROR) {
+        fprintf(stderr, "%s: texture upload failed (GL error %u)\n", path, status);
+        return false;
+    }
+    return true;
+}
+
 void load_zipped_textures(const char *path) {
     mz_zip_archive zip_archive;
     mz_bool status = mz_zip_reader_init_file(&zip_archive, path, 0);

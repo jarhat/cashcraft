@@ -3895,6 +3895,14 @@ void on_mouse_button(GLFWwindow *window, int button, int action, int mods) {
 }
 
 
+static Attrib block_attrib = {0};
+
+static void use_craft_atlas(bool enabled) {
+    glUseProgram(block_attrib.program);
+    glUniform1i(glGetUniformLocation(block_attrib.program, "craft_enabled"), enabled);
+    glUniform1i(glGetUniformLocation(block_attrib.program, "craft_sampler"), enabled ? 5 : 0);
+}
+
 void on_file_drop(GLFWwindow *window, int count, const char **paths) {
     for (int i = 0; i < count; ++i) {
         const char *path = paths[i];
@@ -3911,12 +3919,19 @@ void on_file_drop(GLFWwindow *window, int count, const char **paths) {
             load_sky_texture(path);
         } else if (strcmp(base, "sign.png") == 0) {
             load_sign_texture(path);
+        } else if (strcmp(base, "craft.png") == 0) {
+            if (load_craft_texture(path)) {
+                use_craft_atlas(true);
+            }
         } else if (strcmp(base, "texture.png") == 0) {
             load_main_texture(paths[i]);
+            use_craft_atlas(false);
         } else if (strcmp(base, "terrain.png") == 0 || strcmp(ext, ".png") == 0) {
             load_block_texture(paths[i]);
+            use_craft_atlas(false);
         } else if (strcmp(ext, ".zip") == 0) {
             load_zipped_textures(paths[i]);
+            use_craft_atlas(false);
         } else {
             printf("unknown file type (%s) dropped: %s\n", ext, path);
         }
@@ -4693,7 +4708,6 @@ void one_iter(void);
 void main_init(void *);
 void main_shutdown(void);
 
-static Attrib block_attrib = {0};
 static Attrib line_attrib = {0};
 static Attrib pickaxe_attrib = {0};
 static Attrib text_attrib = {0};
@@ -4792,6 +4806,9 @@ int main(int argc, char **argv) {
     block_attrib.torch = glGetUniformLocation(program, "torch");
     block_attrib.camera = glGetUniformLocation(program, "camera");
     block_attrib.timer = glGetUniformLocation(program, "timer");
+    if (access("textures/craft.png", F_OK) == 0 && load_craft_texture("textures/craft.png")) {
+        use_craft_atlas(true);
+    }
 
     program = load_program(
         "shaders/line_vertex.glsl", "shaders/line_fragment.glsl");

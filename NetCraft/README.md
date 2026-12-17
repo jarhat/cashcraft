@@ -796,6 +796,15 @@ planks, cobblestone and snow, inspired by the materials in
 that pack are bundled. Other tiles retain their pixel art. The prebuilt
 1024x1024 atlas uses 4 MiB of RGBA texture storage.
 
+To use a local 4096x4096 Craft atlas you have permission to use, rename
+its `texture.png` to `craft.png` and drop it onto the game. For startup
+loading, place it in `NetCraft/textures/` before building. This file is
+ignored by Git but included in local builds, so remove it before distributing
+a build unless you have redistribution rights. Matching blocks sample the
+original 256x256 tiles directly; other blocks use NetCraft's atlas. This
+requires 64 MiB of additional GPU texture storage and does not change display
+resolution.
+
 Custom textures can be loaded from the server, or by dragging-and-dropping a .zip file or .png texture atlas
 onto the game. NetCraft uses its own texture format, although there is some interoperability provided.
 To customize textures you can start with [/textures/texture.png](/textures/texture.png), or (may not work
