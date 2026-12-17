@@ -6,7 +6,10 @@
 #define EMPTY_ENTRY(entry) (!(entry)->e.used)
 
 #define MAP_FOR_EACH(map, ex, ey, ez, ew) \
-    for (unsigned int i = 0; i <= map->mask; i++) { \
+    MAP_FOR_RANGE(map, 0, (map)->mask + 1, ex, ey, ez, ew)
+
+#define MAP_FOR_RANGE(map, first, end, ex, ey, ez, ew) \
+    for (unsigned int i = (first); i < (end); i++) { \
         MapEntry *entry = map->data + i; \
         if (EMPTY_ENTRY(entry)) { \
             continue; \

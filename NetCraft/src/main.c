@@ -1073,6 +1073,12 @@ void gen_sign_buffer(Chunk *chunk) {
         Sign *e = signs->data + i;
         max_faces += strlen(e->text);
     }
+    if (!max_faces) {
+        if (chunk->sign_buffer) del_buffer(chunk->sign_buffer);
+        chunk->sign_buffer = 0;
+        chunk->sign_faces = 0;
+        return;
+    }
 
     // second pass - generate geometry
     GLfloat *data = malloc_faces(5, max_faces);
@@ -1173,16 +1179,38 @@ void occlusion(
     }
 }
 
+typedef struct {
+    MapEntry block;
+    unsigned char mask;
+} ExposedBlock;
+
+enum { MESH_OPACITY, MESH_LIGHTS, MESH_FACES, MESH_VERTICES };
+
+typedef struct {
+    char *opaque, *water, *light;
+    short *highest;
+    ExposedBlock *blocks;
+    unsigned int count, cursor;
+    int phase, neighbor, offset;
+} MeshJob;
+
+static bool mesh_step(WorkerItem *item, MeshJob *job);
+
 void compute_chunk(WorkerItem *item) {
-    char *opaque = (char *)calloc(XZ_SIZE * XZ_SIZE * Y_SIZE, sizeof(char));
-    char *water = (char *)calloc(XZ_SIZE * XZ_SIZE * Y_SIZE, sizeof(char));
-    short *highest = (short *)calloc(XZ_SIZE * XZ_SIZE, sizeof(short));
+    MeshJob job = {0};
+    while (!mesh_step(item, &job)) {}
+}
 
-    int ox = item->p * CHUNK_SIZE - CHUNK_SIZE - 1;
-    int oy = WORLD_MIN_Y - 1;
-    int oz = item->q * CHUNK_SIZE - CHUNK_SIZE - 1;
+static void free_mesh_job(MeshJob *job) {
+    free(job->opaque);
+    free(job->water);
+    free(job->light);
+    free(job->highest);
+    free(job->blocks);
+    *job = (MeshJob){0};
+}
 
-    // check for lights
+static void start_mesh(WorkerItem *item, MeshJob *job) {
     int has_light = 0;
     if (SHOW_LIGHTS) {
         for (int a = 0; a < 3; a++) {
@@ -1194,119 +1222,144 @@ void compute_chunk(WorkerItem *item) {
             }
         }
     }
-    char *light = has_light ? (char *)calloc(XZ_SIZE * XZ_SIZE * Y_SIZE, sizeof(char)) : NULL;
+    job->opaque = calloc(XZ_SIZE * XZ_SIZE * Y_SIZE, sizeof(char));
+    job->water = calloc(XZ_SIZE * XZ_SIZE * Y_SIZE, sizeof(char));
+    job->highest = calloc(XZ_SIZE * XZ_SIZE, sizeof(short));
+    job->light = has_light ? calloc(XZ_SIZE * XZ_SIZE * Y_SIZE, sizeof(char)) : NULL;
+    unsigned int size = item->block_maps[1][1]->size;
+    job->blocks = malloc(size * sizeof(ExposedBlock));
+    if (!job->opaque || !job->water || !job->highest || (has_light && !job->light) ||
+            (size && !job->blocks)) {
+        perror("chunk workspace");
+        exit(1);
+    }
+    item->miny = WORLD_MAX_Y + 1;
+    item->maxy = WORLD_MIN_Y;
+    item->faces = 0;
+    item->data = NULL;
+}
 
-    // populate opaque array
-    for (int a = 0; a < 3; a++) {
-        for (int b = 0; b < 3; b++) {
-            Map *map = item->block_maps[a][b];
-            if (!map) {
+static bool mesh_step(WorkerItem *item, MeshJob *job) {
+    if (!job->opaque) start_mesh(item, job);
+    char *opaque = job->opaque, *water = job->water, *light = job->light;
+    short *highest = job->highest;
+    int ox = item->p * CHUNK_SIZE - CHUNK_SIZE - 1;
+    int oy = WORLD_MIN_Y - 1;
+    int oz = item->q * CHUNK_SIZE - CHUNK_SIZE - 1;
+
+    if (job->phase == MESH_OPACITY) {
+        int a = job->neighbor / 3, b = job->neighbor % 3;
+        Map *map = item->block_maps[a][b];
+        unsigned end = map ? MIN(job->cursor + 8192, map->mask + 1) : 0;
+        MAP_FOR_RANGE(map, job->cursor, end, ex, ey, ez, ew) {
+            // Without a light flood only the one-block AO border is sampled.
+            if (!light && (ex - ox < XZ_LO || ex - ox > XZ_HI ||
+                           ez - oz < XZ_LO || ez - oz > XZ_HI)) continue;
+            if (ew <= 0) {
+                int owner_a = chunked(ex) - item->p + 1;
+                int owner_b = chunked(ez) - item->q + 1;
+                if (owner_a >= 0 && owner_a < 3 && owner_b >= 0 && owner_b < 3 &&
+                        (owner_a != a || owner_b != b) &&
+                        item->block_maps[owner_a][owner_b]) {
+                    continue;
+                }
+            }
+            int x = ex - ox;
+            int y = ey - oy;
+            int z = ez - oz;
+            int w = ew;
+            if ((unsigned)x >= XZ_SIZE || (unsigned)y >= Y_SIZE || (unsigned)z >= XZ_SIZE) {
                 continue;
             }
-            MAP_FOR_EACH(map, ex, ey, ez, ew) {
-                if (ew <= 0) {
-                    int owner_a = chunked(ex) - item->p + 1;
-                    int owner_b = chunked(ez) - item->q + 1;
-                    if (owner_a >= 0 && owner_a < 3 && owner_b >= 0 && owner_b < 3 &&
-                            (owner_a != a || owner_b != b) &&
-                            item->block_maps[owner_a][owner_b]) {
-                        continue;
-                    }
-                }
-                int x = ex - ox;
-                int y = ey - oy;
-                int z = ez - oz;
-                int w = ew;
-                // TODO: this should be unnecessary
-                if (x < 0 || y < 0 || z < 0) {
-                    continue;
-                }
-                if (x >= XZ_SIZE || y >= Y_SIZE || z >= XZ_SIZE) {
-                    continue;
-                }
-                // END TODO
-                opaque[XYZ(x, y, z)] = !is_transparent(w);
-                water[XYZ(x, y, z)] = abs(w) == Item_WATER;
-                if (opaque[XYZ(x, y, z)] && abs(w) != Item_CLOUD) {
-                    highest[XZ(x, z)] = MAX(highest[XZ(x, z)], y);
-                }
-            } END_MAP_FOR_EACH;
-        }
-    }
-
-    // flood fill light intensities
-    if (has_light) {
-        for (int a = 0; a < 3; a++) {
-            for (int b = 0; b < 3; b++) {
-                Map *map = item->light_maps[a][b];
-                if (!map) {
-                    continue;
-                }
-                MAP_FOR_EACH(map, ex, ey, ez, ew) {
-                    int x = ex - ox;
-                    int y = ey - oy;
-                    int z = ez - oz;
-                    light_fill(opaque, light, x, y, z, ew);
-                } END_MAP_FOR_EACH;
+            opaque[XYZ(x, y, z)] = !is_transparent(w);
+            water[XYZ(x, y, z)] = abs(w) == Item_WATER;
+            if (opaque[XYZ(x, y, z)] && abs(w) != Item_CLOUD) {
+                highest[XZ(x, z)] = MAX(highest[XZ(x, z)], y);
+            }
+        } END_MAP_FOR_EACH;
+        job->cursor = end;
+        if (!map || end > map->mask) {
+            job->cursor = 0;
+            if (++job->neighbor == 9) {
+                job->phase = light ? MESH_LIGHTS : MESH_FACES;
+                job->neighbor = 0;
             }
         }
+        return false;
+    }
+
+    if (job->phase == MESH_LIGHTS) {
+        int index = job->neighbor;
+        Map *map = item->light_maps[index / 3][index % 3];
+        if (map) {
+            unsigned end = MIN(job->cursor + 32, map->mask + 1);
+            MAP_FOR_RANGE(map, job->cursor, end, ex, ey, ez, ew) {
+                light_fill(opaque, light, ex - ox, ey - oy, ez - oz, ew);
+            } END_MAP_FOR_EACH;
+            job->cursor = end;
+            if (end <= map->mask) return false;
+        }
+        if (++job->neighbor == 9) job->phase = MESH_FACES;
+        job->cursor = 0;
+        return false;
     }
 
     Map *map = item->block_maps[1][1];
 
-    // count exposed faces
-    int miny = 256;
-    int maxy = WORLD_MIN_Y;
-    int faces = 0;
-    MAP_FOR_EACH(map, ex, ey, ez, ew) {
-        if (ew <= 0) {
-            continue;
+    // Save face masks so geometry never has to scan buried blocks again.
+    if (job->phase == MESH_FACES) {
+        unsigned end = MIN(job->cursor + 8192, map->mask + 1);
+        MAP_FOR_RANGE(map, job->cursor, end, ex, ey, ez, ew) {
+            if (ew <= 0) {
+                continue;
+            }
+            int x = ex - ox;
+            int y = ey - oy;
+            int z = ez - oz;
+            int f1 = !opaque[XYZ(x - 1, y, z)] && (ew != Item_WATER || !water[XYZ(x - 1, y, z)]);
+            int f2 = !opaque[XYZ(x + 1, y, z)] && (ew != Item_WATER || !water[XYZ(x + 1, y, z)]);
+            int f3 = !opaque[XYZ(x, y + 1, z)] && (ew != Item_WATER || !water[XYZ(x, y + 1, z)]);
+            int f4 = !opaque[XYZ(x, y - 1, z)] && (ew != Item_WATER || !water[XYZ(x, y - 1, z)]);
+            int f5 = !opaque[XYZ(x, y, z - 1)] && (ew != Item_WATER || !water[XYZ(x, y, z - 1)]);
+            int f6 = !opaque[XYZ(x, y, z + 1)] && (ew != Item_WATER || !water[XYZ(x, y, z + 1)]);
+            int total = f1 + f2 + f3 + f4 + f5 + f6;
+            if (total == 0) {
+                continue;
+            }
+            if (is_plant(ew)) {
+                total = 4;
+            }
+            item->miny = MIN(item->miny, ey);
+            item->maxy = MAX(item->maxy, ey);
+            item->faces += total;
+            job->blocks[job->count++] = (ExposedBlock){
+                *entry, f1 | f2 << 1 | f3 << 2 | f4 << 3 | f5 << 4 | f6 << 5
+            };
+        } END_MAP_FOR_EACH;
+        job->cursor = end;
+        if (end <= map->mask) return false;
+        job->phase = MESH_VERTICES;
+        job->cursor = 0;
+        item->data = malloc(sizeof(GLfloat) * 40 * item->faces);
+        if (item->faces && !item->data) {
+            perror("chunk vertices");
+            exit(1);
         }
-        int x = ex - ox;
-        int y = ey - oy;
-        int z = ez - oz;
-        int f1 = !opaque[XYZ(x - 1, y, z)] && (ew != Item_WATER || !water[XYZ(x - 1, y, z)]);
-        int f2 = !opaque[XYZ(x + 1, y, z)] && (ew != Item_WATER || !water[XYZ(x + 1, y, z)]);
-        int f3 = !opaque[XYZ(x, y + 1, z)] && (ew != Item_WATER || !water[XYZ(x, y + 1, z)]);
-        int f4 = !opaque[XYZ(x, y - 1, z)] && (ew != Item_WATER || !water[XYZ(x, y - 1, z)]);
-        int f5 = !opaque[XYZ(x, y, z - 1)] && (ew != Item_WATER || !water[XYZ(x, y, z - 1)]);
-        int f6 = !opaque[XYZ(x, y, z + 1)] && (ew != Item_WATER || !water[XYZ(x, y, z + 1)]);
-        int total = f1 + f2 + f3 + f4 + f5 + f6;
-        if (total == 0) {
-            continue;
-        }
-        if (is_plant(ew)) {
-            total = 4;
-        }
-        miny = MIN(miny, ey);
-        maxy = MAX(maxy, ey);
-        faces += total;
-    } END_MAP_FOR_EACH;
-
-    // generate geometry
-    GLfloat *data = malloc(sizeof(GLfloat) * 40 * faces);
-    if (faces && !data) {
-        perror("chunk vertices");
-        exit(1);
+        return false;
     }
-    int offset = 0;
-    MAP_FOR_EACH(map, ex, ey, ez, ew) {
-        if (ew <= 0) {
-            continue;
-        }
+
+    unsigned end = MIN(job->cursor + 256, job->count);
+    for (; job->cursor < end; job->cursor++) {
+        ExposedBlock *block = &job->blocks[job->cursor];
+        int ex = block->block.e.x + map->dx;
+        int ey = block->block.e.y + map->dy;
+        int ez = block->block.e.z + map->dz;
+        int ew = block->block.e.w;
         int x = ex - ox;
         int y = ey - oy;
         int z = ez - oz;
-        int f1 = !opaque[XYZ(x - 1, y, z)] && (ew != Item_WATER || !water[XYZ(x - 1, y, z)]);
-        int f2 = !opaque[XYZ(x + 1, y, z)] && (ew != Item_WATER || !water[XYZ(x + 1, y, z)]);
-        int f3 = !opaque[XYZ(x, y + 1, z)] && (ew != Item_WATER || !water[XYZ(x, y + 1, z)]);
-        int f4 = !opaque[XYZ(x, y - 1, z)] && (ew != Item_WATER || !water[XYZ(x, y - 1, z)]);
-        int f5 = !opaque[XYZ(x, y, z - 1)] && (ew != Item_WATER || !water[XYZ(x, y, z - 1)]);
-        int f6 = !opaque[XYZ(x, y, z + 1)] && (ew != Item_WATER || !water[XYZ(x, y, z + 1)]);
-        int total = f1 + f2 + f3 + f4 + f5 + f6;
-        if (total == 0) {
-            continue;
-        }
+        int mask = block->mask;
+        int total = __builtin_popcount(mask);
         char neighbors[27] = {0};
         char lights[27] = {0};
         float shades[27] = {0};
@@ -1315,7 +1368,7 @@ void compute_chunk(WorkerItem *item) {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     neighbors[index] = opaque[XYZ(x + dx, y + dy, z + dz)];
-                    lights[index] = has_light ? light[XYZ(x + dx, y + dy, z + dz)] : 0;
+                    lights[index] = light ? light[XYZ(x + dx, y + dy, z + dz)] : 0;
                     shades[index] = 0;
                     if (y + dy <= highest[XZ(x + dx, z + dz)]) {
                         // Tall caves still block skylight beyond the local AO samples.
@@ -1346,27 +1399,20 @@ void compute_chunk(WorkerItem *item) {
             }
             float rotation = simplex2(ex, ez, 4, 0.5, 2) * 360;
             make_plant(
-                data + offset, min_ao, max_light,
+                item->data + job->offset, min_ao, max_light,
                 ex, ey, ez, 0.5, ew, rotation, true);
         }
         else {
             make_cube(
-                data + offset, ao, light,
-                f1, f2, f3, f4, f5, f6,
+                item->data + job->offset, ao, light,
+                mask & 1, mask & 2, mask & 4, mask & 8, mask & 16, mask & 32,
                 ex, ey, ez, 0.5, ew, true);
         }
-        offset += total * 40;
-    } END_MAP_FOR_EACH;
-
-    free(opaque);
-    free(water);
-    free(light);
-    free(highest);
-
-    item->miny = miny;
-    item->maxy = maxy;
-    item->faces = faces;
-    item->data = data;
+        job->offset += total * 40;
+    }
+    if (job->cursor < job->count) return false;
+    free_mesh_job(job);
+    return true;
 }
 
 void generate_chunk(Chunk *chunk, WorkerItem *item) {
@@ -1379,9 +1425,7 @@ void generate_chunk(Chunk *chunk, WorkerItem *item) {
     gen_sign_buffer(chunk);
 }
 
-void gen_chunk_buffer(Chunk *chunk) {
-    WorkerItem _item;
-    WorkerItem *item = &_item;
+static void bind_chunk_maps(WorkerItem *item, Chunk *chunk) {
     item->p = chunk->p;
     item->q = chunk->q;
     for (int dp = -1; dp <= 1; dp++) {
@@ -1400,6 +1444,12 @@ void gen_chunk_buffer(Chunk *chunk) {
             }
         }
     }
+}
+
+void gen_chunk_buffer(Chunk *chunk) {
+    WorkerItem work;
+    WorkerItem *item = &work;
+    bind_chunk_maps(item, chunk);
     compute_chunk(item);
     generate_chunk(chunk, item);
     chunk->dirty = false;
@@ -1411,18 +1461,19 @@ void map_set_func(int x, int y, int z, int w, void *arg) {
 }
 
 
-void load_chunk(WorkerItem *item) {
-    int p = item->p;
-    int q = item->q;
-    Map *block_map = item->block_maps[1][1];
-    Map *light_map = item->light_maps[1][1];
-    create_world(p, q, map_set_func, block_map);
+static void load_chunk_edits(int p, int q, Map *block_map, Map *light_map) {
     db_load_blocks(block_map, p, q);
     // Older saves and server snapshots may have lamps without explicit light rows.
     MAP_FOR_EACH(block_map, x, y, z, w) {
         if (w > 0 && is_illuminated(w)) map_set(light_map, x, y, z, is_illuminated(w));
     } END_MAP_FOR_EACH;
     db_load_lights(light_map, p, q);
+}
+
+void load_chunk(WorkerItem *item) {
+    Map *map = item->block_maps[1][1];
+    create_world(item->p, item->q, map_set_func, map);
+    load_chunk_edits(item->p, item->q, map, item->light_maps[1][1]);
 }
 
 void request_chunk(int p, int q) {
@@ -1440,7 +1491,59 @@ static void alloc_terrain_map(Map *map, int p, int q) {
     map_alloc(map, x - 1, WORLD_MIN_Y, z - 1, height >= 60 ? 0x3ffff : 0x1ffff);
 }
 
-void init_chunk(Chunk *chunk, int p, int q) {
+#ifdef __EMSCRIPTEN__
+// Keep unfinished terrain outside the live chunk array: collision and server
+// edits must never see a partially generated map.
+static Map terrain;
+static int terrain_row;
+static MeshJob mesh;
+static WorkerItem meshing;
+static unsigned mesh_size;
+static bool streamed_this_frame;
+
+static void discard_terrain(void) {
+    map_free(&terrain);
+    terrain = (Map){0};
+}
+
+static bool prepare_terrain(int p, int q, double deadline) {
+    if (!terrain.data || terrain.dx != p * CHUNK_SIZE - 1 || terrain.dz != q * CHUNK_SIZE - 1) {
+        discard_terrain();
+        alloc_terrain_map(&terrain, p, q);
+        terrain_row = -1;
+    }
+    do {
+        create_world_rows(p, q, terrain_row, terrain_row + 1, map_set_func, &terrain);
+        terrain_row++;
+        if (terrain_row > CHUNK_SIZE) return true;
+    } while (emscripten_get_now() < deadline);
+    return false;
+}
+
+static void cancel_mesh(void) {
+    free_mesh_job(&mesh);
+    free(meshing.data);
+    meshing = (WorkerItem){0};
+}
+
+static void advance_mesh(Chunk *chunk, double deadline) {
+    // Deletion compacts the array, so refresh all map pointers after a yield.
+    bind_chunk_maps(&meshing, chunk);
+    if (!mesh.opaque) {
+        mesh_size = chunk->map.size;
+        chunk->dirty = false;
+    }
+    do {
+        if (mesh_step(&meshing, &mesh)) {
+            generate_chunk(chunk, &meshing);
+            meshing = (WorkerItem){0};
+            return;
+        }
+    } while (emscripten_get_now() < deadline);
+}
+#endif
+
+void init_chunk(Chunk *chunk, int p, int q, Map *prepared) {
     chunk->p = p;
     chunk->q = q;
 #ifdef __EMSCRIPTEN__
@@ -1460,22 +1563,31 @@ void init_chunk(Chunk *chunk, int p, int q) {
     int dx = p * CHUNK_SIZE - 1;
     int dy = WORLD_MIN_Y;
     int dz = q * CHUNK_SIZE - 1;
-    alloc_terrain_map(block_map, p, q);
+    if (prepared) {
+        *block_map = *prepared;
+        *prepared = (Map){0};
+    } else {
+        alloc_terrain_map(block_map, p, q);
+    }
     map_alloc(light_map, dx, dy, dz, 0xf);
 }
 
 static void load_chunk_maps(Chunk *chunk) {
+#ifdef __EMSCRIPTEN__
+    load_chunk_edits(chunk->p, chunk->q, &chunk->map, &chunk->lights);
+#else
     WorkerItem item = {0};
     item.p = chunk->p;
     item.q = chunk->q;
     item.block_maps[1][1] = &chunk->map;
     item.light_maps[1][1] = &chunk->lights;
     load_chunk(&item);
+#endif
     dirty_light_neighbors(chunk);
 }
 
-void create_chunk(Chunk *chunk, int p, int q) {
-    init_chunk(chunk, p, q);
+void create_chunk(Chunk *chunk, int p, int q, Map *prepared) {
+    init_chunk(chunk, p, q, prepared);
     load_chunk_maps(chunk);
 #ifdef __EMSCRIPTEN__
     if (online_ready) {
@@ -1511,6 +1623,7 @@ void delete_chunks() {
         }
         if (delete) {
 #ifdef __EMSCRIPTEN__
+            if (mesh.opaque && meshing.p == chunk->p && meshing.q == chunk->q) cancel_mesh();
             if (online_ready) {
                 char packet[48];
                 snprintf(packet, sizeof(packet), "CU,%d,%d\n", chunk->p, chunk->q);
@@ -1530,6 +1643,10 @@ void delete_chunks() {
 }
 
 void delete_all_chunks() {
+#ifdef __EMSCRIPTEN__
+    cancel_mesh();
+    discard_terrain();
+#endif
     for (int i = 0; i < g->chunk_count; i++) {
         Chunk *chunk = g->chunks + i;
         map_free(&chunk->map);
@@ -1641,8 +1758,12 @@ static void sort_chunk_candidates(ChunkCandidate *items, int count) {
 
 static void create_candidate_chunk(int p, int q) {
     Chunk *chunk = g->chunks + g->chunk_count++;
-    create_chunk(chunk, p, q);
+#ifdef __EMSCRIPTEN__
+    create_chunk(chunk, p, q, &terrain);
+#else
+    create_chunk(chunk, p, q, NULL);
     if (chunk_is_ready(chunk)) gen_chunk_buffer(chunk);
+#endif
 }
 
 /*
@@ -1754,7 +1875,20 @@ void force_chunks(Player *player) {
 #ifdef __EMSCRIPTEN__
     }
 
-    // One job per browser frame: visible edits, then resyncs, then missing chunks.
+    // Share one soft streaming budget across the main and inset views.
+    if (streamed_this_frame) return;
+    double deadline = emscripten_get_now() + 3.0;
+    if (mesh.opaque) {
+        Chunk *chunk = find_chunk(meshing.p, meshing.q);
+        if (chunk && chunk_is_ready(chunk) &&
+            (mesh.phase == MESH_VERTICES || (!chunk->dirty && mesh_size == chunk->map.size))) {
+            streamed_this_frame = true;
+            advance_mesh(chunk, deadline);
+            return;
+        }
+        if (chunk) chunk->dirty = true;
+        cancel_mesh();
+    }
     Chunk *resync = NULL;
     const ChunkCandidate *missing = NULL;
     for (int i = 0; i < candidate_count; ++i) {
@@ -1762,7 +1896,8 @@ void force_chunks(Player *player) {
         if (!chunk) {
             if (!missing) missing = &candidates[i];
         } else if (chunk->dirty && chunk_is_ready(chunk)) {
-            gen_chunk_buffer(chunk);
+            streamed_this_frame = true;
+            advance_mesh(chunk, deadline);
             return;
         } else if (!resync && chunk->needs_resync && online_ready) {
             resync = chunk;
@@ -1771,13 +1906,16 @@ void force_chunks(Player *player) {
 
     if (resync && syncing_chunk_count() < MAX_SYNCING_CHUNKS) {
         Chunk *chunk = resync;
+        streamed_this_frame = true;
+        if (!prepare_terrain(chunk->p, chunk->q, deadline)) return;
         chunk->needs_resync = 0;
         if (chunk->lights.size) dirty_light_neighbors(chunk);
         map_free(&chunk->map);
         map_free(&chunk->lights);
         sign_list_free(&chunk->signs);
         sign_list_alloc(&chunk->signs, 16);
-        alloc_terrain_map(&chunk->map, chunk->p, chunk->q);
+        chunk->map = terrain;
+        terrain = (Map){0};
         map_alloc(&chunk->lights, chunk->p * CHUNK_SIZE - 1, WORLD_MIN_Y,
             chunk->q * CHUNK_SIZE - 1, 0xf);
         load_chunk_maps(chunk);
@@ -1787,6 +1925,8 @@ void force_chunks(Player *player) {
     } else if (missing && g->chunk_count < MAX_CHUNKS) {
         if (g->mode == MODE_ONLINE && online_ready &&
             syncing_chunk_count() >= MAX_SYNCING_CHUNKS) return;
+        streamed_this_frame = true;
+        if (!prepare_terrain(missing->p, missing->q, deadline)) return;
         create_candidate_chunk(missing->p, missing->q);
     }
 #else
@@ -1886,7 +2026,7 @@ void ensure_chunks_worker(Player *player, Worker *worker, float planes[6][4]) {
         }
 
         chunk = g->chunks + g->chunk_count++;
-        init_chunk(chunk, best_a, best_b);
+        init_chunk(chunk, best_a, best_b, NULL);
 
 #ifdef __EMSCRIPTEN__
         if (get_client_enabled()) {
@@ -1953,6 +2093,19 @@ void ensure_chunks_worker(Player *player, Worker *worker, float planes[6][4]) {
     cnd_signal(&worker->cnd);
 }
 
+
+static void prepare_spawn(Player *player) {
+#ifdef __EMSCRIPTEN__
+    // Only spawning and teleporting need the terrain height synchronously.
+    int p = chunked(player->state.x), q = chunked(player->state.z);
+    if (!find_chunk(p, q) && g->chunk_count < MAX_CHUNKS) {
+        prepare_terrain(p, q, INFINITY);
+        create_candidate_chunk(p, q);
+    }
+#else
+    force_chunks(player);
+#endif
+}
 
 void ensure_chunks(Player *player, float planes[6][4]) {
     if (player == NULL || g == NULL) {
@@ -2223,6 +2376,7 @@ int render_chunks(Attrib *attrib, Player *player) {
     glUniform1f(attrib->extra5, fmod(now, 20.0));
     const int drift = 12;
     glUniform2f(attrib->cloud_offset, drift * sin(now / 48.0), drift * cos(now / 48.0));
+    begin_chunks(attrib);
     for (int i = 0; i < g->chunk_count; i++) {
         Chunk *chunk = g->chunks + i;
 #ifdef __EMSCRIPTEN__
@@ -2239,6 +2393,7 @@ int render_chunks(Attrib *attrib, Player *player) {
         draw_chunk(attrib, chunk);
         result += chunk->faces;
     }
+    end_chunks(attrib);
     return result;
 }
 
@@ -2261,7 +2416,7 @@ void render_signs(Attrib *attrib, Player *player) {
 #ifdef __EMSCRIPTEN__
         if (!chunk->buffer) continue;
 #endif
-        if (chunk_distance(chunk, p, q) > g->sign_radius) {
+        if (!chunk->sign_faces || chunk_distance(chunk, p, q) > g->sign_radius) {
             continue;
         }
         if (!chunk_visible(
@@ -2378,26 +2533,27 @@ void render_sky(Attrib *attrib, Player *player, GLuint buffer) {
     draw_triangles_3d_sky(attrib, buffer, 512 * 3);
 }
 
+static GLuint wireframe_buffer;
+
 void render_wireframe(Attrib *attrib, Player *player) {
+    if (!is_obstacle(target_w)) return;
+    if (!wireframe_buffer) wireframe_buffer = gen_wireframe_buffer(0, 0, 0, 0.53f);
     State *s = &player->state;
     float matrix[16];
     set_matrix_3d(
         matrix, g->width, g->height,
-        s->x, s->y, s->z, s->rx, s->ry, g->fov, g->ortho, g->ortho_zoom, g->render_radius);
-    if (is_obstacle(target_w)) {
-        glUseProgram(attrib->program);
-        glLineWidth(1);
+        s->x - target_x, s->y - target_y, s->z - target_z,
+        s->rx, s->ry, g->fov, g->ortho, g->ortho_zoom, g->render_radius);
+    glUseProgram(attrib->program);
+    glLineWidth(1);
 #ifndef __EMSCRIPTEN__
-        glEnable(GL_COLOR_LOGIC_OP);
+    glEnable(GL_COLOR_LOGIC_OP);
 #endif
-        glUniformMatrix4fv(attrib->matrix, 1, GL_FALSE, matrix);
-        GLuint wireframe_buffer = gen_wireframe_buffer(target_x, target_y, target_z, 0.53);
-        draw_lines(attrib, wireframe_buffer, 3, 24);
-        del_buffer(wireframe_buffer);
+    glUniformMatrix4fv(attrib->matrix, 1, GL_FALSE, matrix);
+    draw_lines(attrib, wireframe_buffer, 3, 24);
 #ifndef __EMSCRIPTEN__
-        glDisable(GL_COLOR_LOGIC_OP);
+    glDisable(GL_COLOR_LOGIC_OP);
 #endif
-    }
 }
 
 void render_cover(Attrib *attrib, Player *player) {
@@ -4147,7 +4303,7 @@ void handle_movement(double dt) {
                 Inventory_reset(&g->inventory);
                 sync_inventory_items();
                 s->x = WORLD_SPAWN_X; s->y = 0; s->z = 0;
-                force_chunks(g->players);
+                prepare_spawn(g->players);
                 s->y = highest_block(s->x, s->z) + 2;
                 g->lives = PLAYER_LIVES;
                 add_message("Lava burned you. You respawned without your mined blocks.");
@@ -4296,7 +4452,7 @@ void parse_buffer(char *buffer, int len) {
             Inventory_reset(&g->inventory);
             sync_inventory_items();
             s->x = WORLD_SPAWN_X; s->y = 0; s->z = 0; s->rx = 0; s->ry = 0;
-            force_chunks(me);
+            prepare_spawn(me);
             s->y = highest_block(s->x, s->z) + 2;
         }
         unsigned int animal_id;
@@ -4338,6 +4494,9 @@ void parse_buffer(char *buffer, int len) {
         }
 #endif
         if (line[0] == 'W' && sscanf(line, "WG,%d", &value) == 1) {
+#ifdef __EMSCRIPTEN__
+            discard_terrain();
+#endif
             world_set_legacy_radius(value);
         }
         float ux, uy, uz, urx, ury;
@@ -4349,7 +4508,7 @@ void parse_buffer(char *buffer, int len) {
             if (!preserve_position) {
 #endif
             s->x = ux; s->y = uy; s->z = uz; s->rx = urx; s->ry = ury;
-            force_chunks(me);
+            prepare_spawn(me);
             if (uy == 0) {
                 s->y = highest_block(s->x, s->z) + 2;
             }
@@ -5087,7 +5246,7 @@ void main_inited() {
     // LOAD STATE FROM DATABASE //
     int loaded = db_load_state(&s->x, &s->y, &s->z, &s->rx, &s->ry);
     if (!loaded) s->x = WORLD_SPAWN_X;
-    force_chunks(me);
+    prepare_spawn(me);
     if (!loaded) {
         s->y = highest_block(s->x, s->z) + 2;
     }
@@ -5113,6 +5272,10 @@ void main_shutdown() {
     del_buffer(sky_buffer);
     del_buffer(spark_buffer);
     spark_buffer = 0;
+    if (wireframe_buffer) {
+        del_buffer(wireframe_buffer);
+        wireframe_buffer = 0;
+    }
     if (crosshair_buffer) {
         del_buffer(crosshair_buffer);
         crosshair_buffer = 0;
@@ -5152,6 +5315,7 @@ void one_iter() {
     State *s = &g->players->state;
 
 #ifdef __EMSCRIPTEN__
+    streamed_this_frame = false;
     static bool game_frame_presented = false;
     if (g->mode == MODE_ONLINE) {
         double now_ms = emscripten_get_now();

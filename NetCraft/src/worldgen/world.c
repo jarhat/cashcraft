@@ -216,8 +216,12 @@ int world_surface(int x, int z, Biome *biome, int *water) {
 }
 
 void create_world(int p, int q, world_func func, void *arg) {
+    create_world_rows(p, q, -1, CHUNK_SIZE + 1, func, arg);
+}
+
+void create_world_rows(int p, int q, int first, int end, world_func func, void *arg) {
     int pad = 1;
-    for (int dx = -pad; dx < CHUNK_SIZE + pad; dx++) {
+    for (int dx = first; dx < end; dx++) {
         for (int dz = -pad; dz < CHUNK_SIZE + pad; dz++) {
             int flag = 1;
             if (dx < 0 || dz < 0 ||

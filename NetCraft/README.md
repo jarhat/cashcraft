@@ -49,6 +49,12 @@ See below to run from source.
 
 ### Web builds
 
+Browser terrain generation and meshing share a soft 3 ms budget per frame
+across both views. The previous mesh stays visible until its replacement is
+complete. Spawn and teleport still load the destination height immediately.
+The budget is not a frame-time guarantee: individual work steps, GPU uploads
+and rendering can take longer.
+
 To build for the web, compiling to JavaScript, first install [Emscripten](http://emscripten.org).
 The EM SDK is the easiest to install, but to get my patch fixes you can either build from source
 using this branch: https://github.com/satoshinm/emscripten/commits/netcraft, or alternatively

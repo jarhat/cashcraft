@@ -1,12 +1,18 @@
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>
+#include "../NetCraft/src/config.h"
 #include "../NetCraft/src/worldgen/world.h"
 #include "../NetCraft/src/worldgen/biome_taiga.h"
 #include "../NetCraft/src/item.h"
 
 static int water_z;
 static int bank[WORLD_MAX_Y + 1];
+
+static void hash_block(int x, int y, int z, int w, void *arg) {
+    unsigned *hash = arg;
+    *hash = (((*hash * 31 + x) * 31 + y) * 31 + z) * 31 + w;
+}
 
 static void collect_spruce(int x, int y, int z, int w, void *arg) {
     int *counts = arg;
@@ -23,6 +29,13 @@ static void collect(int x, int y, int z, int w, void *arg) {
 }
 
 int main(void) {
+    // Preserve placement order, including overwritten blocks and padded borders.
+    unsigned full = 0, sliced = 0;
+    create_world(-3, 0, hash_block, &full);
+    for (int row = -1; row <= CHUNK_SIZE; row++) {
+        create_world_rows(-3, 0, row, row + 1, hash_block, &sliced);
+    }
+    assert(full == sliced);
     int counts[2] = {0};
     for (int frontier = 0; frontier < 2; frontier++) {
         for (int x = 0; x < 32; x++) {
