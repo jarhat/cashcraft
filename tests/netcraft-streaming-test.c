@@ -45,6 +45,28 @@ static void frame(void) {
     }
 }
 
+static void check_mesh_border(Chunk *center) {
+    WorkerItem compact = {0}, full = {0};
+    bind_chunk_maps(&compact, center);
+    // A removed edge block must override the center's generated padding.
+    Map *east = compact.block_maps[2][1];
+    assert(map_set(east, CHUNK_SIZE, WORLD_MIN_Y, 0, 0));
+    map_set(east, CHUNK_SIZE, 201, 0, Item_WATER);
+    map_set(&center->map, CHUNK_SIZE - 1, 201, 0, Item_WATER);
+    compute_chunk(&compact);
+
+    // A light outside propagation range selects the full grid without
+    // affecting the center's geometry or vertex lighting.
+    bind_chunk_maps(&full, center);
+    Map *far = full.light_maps[0][0];
+    assert(map_set(far, -CHUNK_SIZE, 32, -CHUNK_SIZE, 15));
+    compute_chunk(&full);
+    assert(compact.faces == full.faces && compact.miny == full.miny && compact.maxy == full.maxy);
+    assert(!memcmp(compact.data, full.data, compact.faces * 40 * sizeof(float)));
+    free(compact.data);
+    free(full.data);
+}
+
 int main(void) {
     init_blocks();
     g->create_radius = 3;
@@ -52,11 +74,34 @@ int main(void) {
     g->mode = MODE_ONLINE;
     online_ready = true;
     State *s = &g->players->state;
+    s->x = WORLD_SPAWN_X;
+    prepare_spawn(g->players);
+    Chunk *start = find_chunk(chunked(s->x), 0);
+    for (int i = 0; i < 20 && !start->buffer; i++) frame();
+    assert(start->buffer && g->chunk_count < 9);
+    assert(find_chunk(chunked(s->x), -1));
+    delete_all_chunks();
+
     s->x = s->z = 15;
     prepare_spawn(g->players);
-    for (int i = 0; i < 32; i++) frame();
+    Chunk *spawn = find_chunk(0, 0);
+    for (int i = 0; i < 12 && !spawn->buffer; i++) frame();
+    assert(spawn->buffer && g->chunk_count < 9);
+    for (int i = 0; i < 32 && g->chunk_count < 9; i++) frame();
     assert(g->chunk_count >= 9);
-    assert(mesh.opaque);
+    for (int i = 0; i < 80; i++) {
+        int ready = 0;
+        for (int j = 0; j < g->chunk_count; j++) ready += g->chunks[j].buffer != 0;
+        if (ready >= 9) break;
+        frame();
+    }
+    for (int p = -1; p <= 1; p++) {
+        for (int q = -1; q <= 1; q++) {
+            Chunk *chunk = find_chunk(p, q);
+            assert(chunk && chunk->buffer);
+        }
+    }
+    check_mesh_border(spawn);
 
     // Cross several boundaries while editing every frame. No rebuild should
     // prevent a collision map from arriving before the player steps onto it.

@@ -1190,7 +1190,7 @@ typedef struct {
     char *opaque, *water, *light;
     short *highest;
     ExposedBlock *blocks;
-    unsigned int count, cursor;
+    unsigned int solid_count, count, cursor;
     int phase, neighbor, offset;
 } MeshJob;
 
@@ -1222,9 +1222,10 @@ static void start_mesh(WorkerItem *item, MeshJob *job) {
             }
         }
     }
-    job->opaque = calloc(XZ_SIZE * XZ_SIZE * Y_SIZE, sizeof(char));
-    job->water = calloc(XZ_SIZE * XZ_SIZE * Y_SIZE, sizeof(char));
-    job->highest = calloc(XZ_SIZE * XZ_SIZE, sizeof(short));
+    int width = has_light ? XZ_SIZE : CHUNK_SIZE + 2;
+    job->opaque = calloc(width * width * Y_SIZE, sizeof(char));
+    job->water = calloc(width * width * Y_SIZE, sizeof(char));
+    job->highest = calloc(width * width, sizeof(short));
     job->light = has_light ? calloc(XZ_SIZE * XZ_SIZE * Y_SIZE, sizeof(char)) : NULL;
     unsigned int size = item->block_maps[1][1]->size;
     job->blocks = malloc(size * sizeof(ExposedBlock));
@@ -1239,22 +1240,52 @@ static void start_mesh(WorkerItem *item, MeshJob *job) {
     item->data = NULL;
 }
 
+static inline void mesh_cell(MeshJob *job, int width, int x, int y, int z, int w) {
+    int column = x * width + z;
+    int cell = y * width * width + column;
+    job->opaque[cell] = !is_transparent(w);
+    job->water[cell] = abs(w) == Item_WATER;
+    if (job->opaque[cell] && abs(w) != Item_CLOUD) {
+        job->highest[column] = MAX(job->highest[column], y);
+    }
+}
+
+// AO samples one column beyond each edge. Read only those columns from
+// loaded neighbors; the center map supplies padding for missing neighbors.
+static bool mesh_border(MeshJob *job, Map *map, int a, int b, int ox, int oz) {
+    int width = CHUNK_SIZE + 2;
+    unsigned columns = a == 1 || b == 1 ? CHUNK_SIZE : 1;
+    unsigned end = MIN(job->cursor + 8, columns);
+    for (; job->cursor < end; job->cursor++) {
+        int x = a == 1 ? job->cursor + 1 : a == 0 ? 0 : width - 1;
+        int z = b == 1 ? job->cursor + 1 : b == 0 ? 0 : width - 1;
+        for (int y = WORLD_MIN_Y; y <= WORLD_MAX_Y; y++) {
+            int w = map_get(map, ox + x, y, oz + z);
+            if (w) mesh_cell(job, width, x, y - WORLD_MIN_Y + 1, z, w);
+        }
+    }
+    return end == columns;
+}
+
 static bool mesh_step(WorkerItem *item, MeshJob *job) {
     if (!job->opaque) start_mesh(item, job);
     char *opaque = job->opaque, *water = job->water, *light = job->light;
     short *highest = job->highest;
-    int ox = item->p * CHUNK_SIZE - CHUNK_SIZE - 1;
+    int width = light ? XZ_SIZE : CHUNK_SIZE + 2;
+    int pad = light ? CHUNK_SIZE + 1 : 1;
+    int ox = item->p * CHUNK_SIZE - pad;
     int oy = WORLD_MIN_Y - 1;
-    int oz = item->q * CHUNK_SIZE - CHUNK_SIZE - 1;
+    int oz = item->q * CHUNK_SIZE - pad;
 
     if (job->phase == MESH_OPACITY) {
         int a = job->neighbor / 3, b = job->neighbor % 3;
         Map *map = item->block_maps[a][b];
+        if (!light && map && job->neighbor != 4) {
+            if (!mesh_border(job, map, a, b, ox, oz)) return false;
+            map = NULL;
+        }
         unsigned end = map ? MIN(job->cursor + 8192, map->mask + 1) : 0;
         MAP_FOR_RANGE(map, job->cursor, end, ex, ey, ez, ew) {
-            // Without a light flood only the one-block AO border is sampled.
-            if (!light && (ex - ox < XZ_LO || ex - ox > XZ_HI ||
-                           ez - oz < XZ_LO || ez - oz > XZ_HI)) continue;
             if (ew <= 0) {
                 int owner_a = chunked(ex) - item->p + 1;
                 int owner_b = chunked(ez) - item->q + 1;
@@ -1267,14 +1298,13 @@ static bool mesh_step(WorkerItem *item, MeshJob *job) {
             int x = ex - ox;
             int y = ey - oy;
             int z = ez - oz;
-            int w = ew;
-            if ((unsigned)x >= XZ_SIZE || (unsigned)y >= Y_SIZE || (unsigned)z >= XZ_SIZE) {
+            if ((unsigned)x >= width || (unsigned)y >= Y_SIZE || (unsigned)z >= width) {
                 continue;
             }
-            opaque[XYZ(x, y, z)] = !is_transparent(w);
-            water[XYZ(x, y, z)] = abs(w) == Item_WATER;
-            if (opaque[XYZ(x, y, z)] && abs(w) != Item_CLOUD) {
-                highest[XZ(x, z)] = MAX(highest[XZ(x, z)], y);
+            mesh_cell(job, width, x, y, z, ew);
+            if (job->neighbor == 4 && ew > 0 && x > 0 && x < width - 1 &&
+                z > 0 && z < width - 1 && y > 0 && y < Y_SIZE - 1) {
+                job->blocks[job->solid_count++].block = *entry;
             }
         } END_MAP_FOR_EACH;
         job->cursor = end;
@@ -1306,22 +1336,24 @@ static bool mesh_step(WorkerItem *item, MeshJob *job) {
 
     Map *map = item->block_maps[1][1];
 
-    // Save face masks so geometry never has to scan buried blocks again.
+    // Compact the center entries in place instead of scanning the hash table again.
     if (job->phase == MESH_FACES) {
-        unsigned end = MIN(job->cursor + 8192, map->mask + 1);
-        MAP_FOR_RANGE(map, job->cursor, end, ex, ey, ez, ew) {
-            if (ew <= 0) {
-                continue;
-            }
-            int x = ex - ox;
+        unsigned end = MIN(job->cursor + 4096, job->solid_count);
+        for (; job->cursor < end; job->cursor++) {
+            MapEntry entry = job->blocks[job->cursor].block;
+            int ew = entry.e.w;
+            int ey = entry.e.y + map->dy;
+            int x = entry.e.x + map->dx - ox;
             int y = ey - oy;
-            int z = ez - oz;
-            int f1 = !opaque[XYZ(x - 1, y, z)] && (ew != Item_WATER || !water[XYZ(x - 1, y, z)]);
-            int f2 = !opaque[XYZ(x + 1, y, z)] && (ew != Item_WATER || !water[XYZ(x + 1, y, z)]);
-            int f3 = !opaque[XYZ(x, y + 1, z)] && (ew != Item_WATER || !water[XYZ(x, y + 1, z)]);
-            int f4 = !opaque[XYZ(x, y - 1, z)] && (ew != Item_WATER || !water[XYZ(x, y - 1, z)]);
-            int f5 = !opaque[XYZ(x, y, z - 1)] && (ew != Item_WATER || !water[XYZ(x, y, z - 1)]);
-            int f6 = !opaque[XYZ(x, y, z + 1)] && (ew != Item_WATER || !water[XYZ(x, y, z + 1)]);
+            int z = entry.e.z + map->dz - oz;
+            int layer = width * width;
+            int cell = y * layer + x * width + z;
+            int f1 = !opaque[cell - width] && (ew != Item_WATER || !water[cell - width]);
+            int f2 = !opaque[cell + width] && (ew != Item_WATER || !water[cell + width]);
+            int f3 = !opaque[cell + layer] && (ew != Item_WATER || !water[cell + layer]);
+            int f4 = !opaque[cell - layer] && (ew != Item_WATER || !water[cell - layer]);
+            int f5 = !opaque[cell - 1] && (ew != Item_WATER || !water[cell - 1]);
+            int f6 = !opaque[cell + 1] && (ew != Item_WATER || !water[cell + 1]);
             int total = f1 + f2 + f3 + f4 + f5 + f6;
             if (total == 0) {
                 continue;
@@ -1333,11 +1365,10 @@ static bool mesh_step(WorkerItem *item, MeshJob *job) {
             item->maxy = MAX(item->maxy, ey);
             item->faces += total;
             job->blocks[job->count++] = (ExposedBlock){
-                *entry, f1 | f2 << 1 | f3 << 2 | f4 << 3 | f5 << 4 | f6 << 5
+                entry, f1 | f2 << 1 | f3 << 2 | f4 << 3 | f5 << 4 | f6 << 5
             };
-        } END_MAP_FOR_EACH;
-        job->cursor = end;
-        if (end <= map->mask) return false;
+        }
+        if (end < job->solid_count) return false;
         job->phase = MESH_VERTICES;
         job->cursor = 0;
         item->data = malloc(sizeof(GLfloat) * 40 * item->faces);
@@ -1367,14 +1398,16 @@ static bool mesh_step(WorkerItem *item, MeshJob *job) {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dz = -1; dz <= 1; dz++) {
-                    neighbors[index] = opaque[XYZ(x + dx, y + dy, z + dz)];
-                    lights[index] = light ? light[XYZ(x + dx, y + dy, z + dz)] : 0;
+                    int column = (x + dx) * width + z + dz;
+                    int cell = (y + dy) * width * width + column;
+                    neighbors[index] = opaque[cell];
+                    lights[index] = light ? light[cell] : 0;
                     shades[index] = 0;
-                    if (y + dy <= highest[XZ(x + dx, z + dz)]) {
+                    if (y + dy <= highest[column]) {
                         // Tall caves still block skylight beyond the local AO samples.
                         shades[index] = ey < 0 ? 0.85f : 0.42f;
                         for (int oy = 0; oy < 8 && y + dy + oy < Y_SIZE; oy++) {
-                            if (opaque[XYZ(x + dx, y + dy + oy, z + dz)]) {
+                            if (opaque[cell + oy * width * width]) {
                                 shades[index] = MAX(shades[index], 1.0f - oy * 0.125f);
                                 break;
                             }
@@ -1580,9 +1613,9 @@ void init_chunk(Chunk *chunk, int p, int q, Map *prepared) {
 }
 
 static void load_chunk_maps(Chunk *chunk) {
-#ifdef __EMSCRIPTEN__
-    load_chunk_edits(chunk->p, chunk->q, &chunk->map, &chunk->lights);
-#else
+    // Browser terrain is already generated and has no SQLite saves.
+    // _set_block and set_light apply lamps from the server.
+#ifndef __EMSCRIPTEN__
     WorkerItem item = {0};
     item.p = chunk->p;
     item.q = chunk->q;
@@ -1915,6 +1948,18 @@ void force_chunks(Player *player) {
     ChunkCandidate collision;
     bool urgent = next_collision_chunk(&collision) &&
         (!online_ready || syncing_chunk_count() < MAX_SYNCING_CHUNKS);
+    // Draw the spawn surface before filling the whole ring, unless the
+    // player is already approaching a missing collision boundary.
+    const float collision_margin = 4.0f;
+    if (urgent && collision.priority > collision_margin * collision_margin && player == g->players) {
+        Chunk *center = find_chunk(center_p, center_q);
+        if (center && !center->buffer && chunk_is_ready(center) &&
+            (!mesh.opaque || (meshing.p == center_p && meshing.q == center_q))) {
+            streamed_this_frame = true;
+            advance_mesh(center, deadline);
+            return;
+        }
+    }
     if (urgent) {
         resync = find_chunk(collision.p, collision.q);
         if (!resync) missing = &collision;
