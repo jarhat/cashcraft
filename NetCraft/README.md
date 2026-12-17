@@ -56,6 +56,10 @@ visible until its replacement is complete. Spawn and teleport load the
 destination height immediately and can display the first surface before
 the surrounding ring finishes loading. Chunks without nearby light sources
 read only the neighboring edge columns for shading and face visibility.
+Beyond the collision ring, terrain in front of the camera loads first.
+Clear-weather fog reaches 6 chunks (192 blocks) by default, or 4 chunks
+(128 blocks) on coarse-pointer devices. Use `/view 4` to reduce the range
+on a desktop with limited graphics memory.
 The budget is not a frame-time guarantee: individual work steps, GPU uploads
 and rendering can take longer.
 

@@ -67,6 +67,38 @@ static void check_mesh_border(Chunk *center) {
     free(full.data);
 }
 
+static void check_horizon(bool touch, int radius) {
+    browser_view_distance(touch);
+    State *s = &g->players->state;
+    *s = (State){.x = 15, .z = 15};
+    assert(g->render_radius == radius);
+    prepare_spawn(g->players);
+    Chunk *horizon = NULL;
+    for (int i = 0; i < 500; i++) {
+        s->rx = -0.3f; // frame() turns to face negative Z.
+        frame();
+        delete_chunks();
+        horizon = find_chunk(0, -radius);
+        if (horizon && horizon->buffer) break;
+    }
+    assert(horizon && horizon->buffer);
+    assert(!find_chunk(0, radius));
+    assert(chunk_distance_squared(s, 0, -radius) < radius * radius * CHUNK_SIZE * CHUNK_SIZE);
+    assert(chunk_distance_squared(s, radius, radius) > radius * radius * CHUNK_SIZE * CHUNK_SIZE);
+    float matrix[16], planes[6][4];
+    set_matrix_3d(matrix, 1280, 720, s->x, 64, s->z, 0, 0, 65, 0, 0, g->render_radius);
+    frustum_planes(planes, g->render_radius, matrix);
+    assert(chunk_visible(planes, 0, -radius, horizon->miny, horizon->maxy, 0));
+    for (int i = 0; i < 500; i++) {
+        s->rx = PI - 0.3f;
+        frame();
+        Chunk *behind = find_chunk(0, radius);
+        if (behind && behind->buffer) break;
+    }
+    assert(find_chunk(0, radius) && find_chunk(0, radius)->buffer);
+    delete_all_chunks();
+}
+
 int main(void) {
     init_blocks();
     g->create_radius = 3;
@@ -133,4 +165,6 @@ int main(void) {
     assert(chunk_is_ready(neighbor));
     delete_all_chunks();
     assert(!terrain.data && !mesh.opaque && !mesh_snapshot.data);
+    check_horizon(true, 4);
+    check_horizon(false, 6);
 }
