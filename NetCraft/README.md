@@ -790,11 +790,11 @@ Textures are based on:
 
 The wallet's Mina theme uses enlarged grass and plank tiles derived from
 `textures/texture.png`; the source texture credits and licenses above apply.
-The game's grass, dirt, sand, stone, brick, oak, planks and cobblestone tiles
-also include tiles from Craft's MIT-licensed
-[`textures/texture.png`](https://github.com/fogleman/Craft/blob/d6888a6e1e54340358ce25b1220f410541360b6b/textures/texture.png)
-by Michael Fogleman, remapped to this atlas. The remaining NetCraft tiles are
-preserved.
+The game uses original 32x32 tiles for grass, dirt, sand, stone, bricks, oak,
+planks, cobblestone and snow, inspired by the materials in
+[Craft-textures](https://github.com/emilis/Craft-textures). No images from
+that pack are bundled. Other tiles retain their pixel art. The prebuilt
+1024x1024 atlas uses 4 MiB of RGBA texture storage.
 
 Custom textures can be loaded from the server, or by dragging-and-dropping a .zip file or .png texture atlas
 onto the game. NetCraft uses its own texture format, although there is some interoperability provided.
@@ -804,7 +804,9 @@ completely as expected), seek out an old texture pack for Minecraft 1.4.7 or ear
 [Piehole](http://piehole.alexvoelk.de), or
 [Sphax PureBDcraft 16x](http://bdcraft.net/purebdcraft-minecraft#older).
 Only texture atlas images are supported, in a manner somewhat compatible with [pre-1.5](http://minecraft.gamepedia.com/Texture_pack#Converting_texture_packs_to_resource_packs)
-packs. High-resolution texture packs and packs for 1.5+ or newer, including resource packs, are not supported!
+packs. Use a 32x32 tile grid for `texture.png`. Legacy `terrain.png` packs
+use a 16x16 tile grid and are scaled to 32 pixels per tile on load.
+Resource packs for 1.5+ are not supported.
 
 
 #### Database

@@ -127,15 +127,20 @@ GLuint load_program(const char *path1, const char *path2) {
 void flip_image_vertical(
     unsigned char *data, unsigned int width, unsigned int height)
 {
-    unsigned int size = width * height * 4;
     unsigned int stride = sizeof(char) * width * 4;
-    unsigned char *new_data = malloc(sizeof(unsigned char) * size);
-    for (unsigned int i = 0; i < height; i++) {
-        unsigned int j = height - i - 1;
-        memcpy(new_data + j * stride, data + i * stride, stride);
+    unsigned char *row = malloc(stride);
+    if (!row) {
+        perror("flip_image_vertical");
+        exit(1);
     }
-    memcpy(data, new_data, size);
-    free(new_data);
+    for (unsigned int i = 0; i < height / 2; i++) {
+        unsigned char *top = data + i * stride;
+        unsigned char *bottom = data + (height - i - 1) * stride;
+        memcpy(row, top, stride);
+        memcpy(top, bottom, stride);
+        memcpy(bottom, row, stride);
+    }
+    free(row);
 }
 
 void load_png_texture(const char *file_name) {
@@ -192,15 +197,8 @@ void fail_load_texture(const char *path) {
     printf("failed to load texture: %s\n", path);
 }
 
-// Load a 256x256 block texture into the lower-left corner of the main texture
+// Legacy terrain packs cover the lower-left 16x16 tiles of the 32x32 atlas.
 void load_block_texture(const char *path) {
-    GLuint texture;
-    glGenTextures(1, &texture);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-
     unsigned int error;
     unsigned char *data;
     unsigned int width, height;
@@ -219,30 +217,32 @@ void load_block_texture(const char *path) {
         fprintf(stderr, "load_block_texture_128 %s failed, error %u: %s\n", path, error, lodepng_error_text(error));
         exit(1);
     }
-    flip_image_vertical(data2, width2, height2);
-
-    int stride = sizeof(char) * width * 4;
-    int stride2 = sizeof(char) * width2 * 4;
-    for (int i = 0; i < height2; i++) {
-        for (int j = 0; j < width2; j++) {
-            unsigned char r = data2[i * stride2 + (j * 4 + 0)];;
-            unsigned char g = data2[i * stride2 + (j * 4 + 1)];;
-            unsigned char b = data2[i * stride2 + (j * 4 + 2)];;
-            unsigned char a = data2[i * stride2 + (j * 4 + 3)];;
-
-            if (a == 0) {
-                r = 255;
-                g = 0;
-                b = 255;
+    if (width2 != height2 || width2 % 16 != 0) {
+        fail_load_texture(path);
+        free(data2);
+        free(data);
+        return;
+    }
+    for (unsigned y = 0; y < height / 2; y++) {
+        size_t sy = height2 - 1 - (size_t)y * height2 / (height / 2);
+        for (unsigned x = 0; x < width / 2; x++) {
+            size_t sx = (size_t)x * width2 / (width / 2);
+            unsigned char *pixel = data + 4 * (y * width + x);
+            memcpy(pixel, data2 + 4 * (sy * width2 + sx), 4);
+            if (!pixel[3]) {
+                pixel[0] = pixel[2] = 255;
+                pixel[1] = 0;
             }
-
-            data[i * stride + (j * 4 + 0)] = r;
-            data[i * stride + (j * 4 + 1)] = g;
-            data[i * stride + (j * 4 + 2)] = b;
-            data[i * stride + (j * 4 + 3)] = a;
         }
     }
+    free(data2);
 
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA,
         GL_UNSIGNED_BYTE, data);
     free(data);
