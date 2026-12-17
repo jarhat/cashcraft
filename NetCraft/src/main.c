@@ -1137,7 +1137,7 @@ void dirty_chunk(Chunk *chunk) {
 
 void occlusion(
     char neighbors[27], char lights[27], float shades[27],
-    float ao[6][4], float light[6][4])
+    float ao[6][4], float light[6][4], int mask)
 {
     static const int lookup3[6][4][3] = {
         {{0, 1, 3}, {2, 1, 5}, {6, 3, 7}, {8, 5, 7}},
@@ -1157,6 +1157,7 @@ void occlusion(
     };
     static const float curve[4] = {0.0, 0.25, 0.5, 0.75};
     for (int i = 0; i < 6; i++) {
+        if (!(mask & (1 << i))) continue;
         for (int j = 0; j < 4; j++) {
             int corner = neighbors[lookup3[i][j][0]];
             int side1 = neighbors[lookup3[i][j][1]];
@@ -1391,13 +1392,16 @@ static bool mesh_step(WorkerItem *item, MeshJob *job) {
         int z = ez - oz;
         int mask = block->mask;
         int total = __builtin_popcount(mask);
-        char neighbors[27] = {0};
-        char lights[27] = {0};
-        float shades[27] = {0};
-        int index = 0;
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dz = -1; dz <= 1; dz++) {
+        bool plant = is_plant(ew);
+        // A single exposed face only samples the nine cells in its plane.
+        int face = !plant && total == 1 ? mask : 0;
+        char neighbors[27], lights[27];
+        float shades[27];
+        lights[13] = light ? light[y * width * width + x * width + z] : 0;
+        for (int dx = face == 2 ? 1 : -1; dx <= (face == 1 ? -1 : 1); dx++) {
+            for (int dy = face == 4 ? 1 : -1; dy <= (face == 8 ? -1 : 1); dy++) {
+                for (int dz = face == 32 ? 1 : -1; dz <= (face == 16 ? -1 : 1); dz++) {
+                    int index = 13 + dx * 9 + dy * 3 + dz;
                     int column = (x + dx) * width + z + dz;
                     int cell = (y + dy) * width * width + column;
                     neighbors[index] = opaque[cell];
@@ -1413,14 +1417,14 @@ static bool mesh_step(WorkerItem *item, MeshJob *job) {
                             }
                         }
                     }
-                    index++;
                 }
             }
         }
         float ao[6][4];
         float light[6][4];
-        occlusion(neighbors, lights, shades, ao, light);
-        if (is_plant(ew)) {
+        // Plants use the extrema of all six faces, even when partly buried.
+        occlusion(neighbors, lights, shades, ao, light, plant ? 63 : mask);
+        if (plant) {
             total = 4;
             float min_ao = 1;
             float max_light = 0;
@@ -1745,6 +1749,7 @@ void check_workers() {
 #define AHEAD_HALF_WIDTH        2
 #define MAX_NEW_CHUNKS_FRAME    8
 #define MAX_CANDIDATE_CHUNKS    256
+#define CLOUD_DRIFT             12
 
 typedef struct {
     int p;
@@ -1752,6 +1757,7 @@ typedef struct {
     float priority;
 } ChunkCandidate;
 
+#ifndef __EMSCRIPTEN__
 /*
  * Add a coordinate once. Lower priority values are processed first.
  * The bounded list is ample for the configured radii.
@@ -1781,6 +1787,7 @@ static void add_chunk_candidate(
     items[*count].priority = priority;
     ++(*count);
 }
+#endif
 
 /* Insertion sort is efficient for this small, fixed-size candidate list. */
 static void sort_chunk_candidates(ChunkCandidate *items, int count) {
@@ -1807,6 +1814,19 @@ static void create_candidate_chunk(int p, int q) {
 }
 
 #ifdef __EMSCRIPTEN__
+static void browser_view_distance(bool touch) {
+    g->create_radius = touch ? 4 : CREATE_CHUNK_RADIUS;
+    g->render_radius = touch ? 4 : RENDER_CHUNK_RADIUS;
+    g->delete_radius = touch ? 6 : DELETE_CHUNK_RADIUS;
+}
+
+// Distance to the closest point on a chunk, including the half-block offset.
+static float chunk_distance_squared(const State *s, int p, int q) {
+    float dx = fmaxf(0, fabsf(s->x + 0.5f - (p + 0.5f) * CHUNK_SIZE) - CHUNK_SIZE / 2);
+    float dz = fmaxf(0, fabsf(s->z + 0.5f - (q + 0.5f) * CHUNK_SIZE) - CHUNK_SIZE / 2);
+    return dx * dx + dz * dz;
+}
+
 // Look one chunk beyond the player's collision footprint, even when the
 // camera is following someone else. Distance to the edge matters more than
 // heading: the player can strafe or back up while turning.
@@ -1818,9 +1838,7 @@ static bool next_collision_chunk(ChunkCandidate *next) {
         for (int b = q - 1; b <= q + 1; b++) {
             Chunk *chunk = find_chunk(a, b);
             if (chunk && !(online_ready && chunk->needs_resync)) continue;
-            float dx = fmaxf(0, fabsf(s->x + 0.5f - (a + 0.5f) * CHUNK_SIZE) - CHUNK_SIZE / 2);
-            float dz = fmaxf(0, fabsf(s->z + 0.5f - (b + 0.5f) * CHUNK_SIZE) - CHUNK_SIZE / 2);
-            float distance = dx * dx + dz * dz;
+            float distance = chunk_distance_squared(s, a, b);
             if (!found || distance < next->priority) {
                 *next = (ChunkCandidate){a, b, distance};
                 found = true;
@@ -1833,7 +1851,7 @@ static bool next_collision_chunk(ChunkCandidate *next) {
 
 /*
  * Call every frame for the local player.
- * Reuse existing chunks and schedule one job on web or a batch on desktop.
+ * Reuse existing chunks and share the browser deadline across jobs.
  */
 void force_chunks(Player *player) {
     State *s = &player->state;
@@ -1841,22 +1859,47 @@ void force_chunks(Player *player) {
     const int center_q = chunked(s->z);
 
 #ifdef __EMSCRIPTEN__
+    if (streamed_this_frame) return;
+    double deadline = emscripten_get_now() + 3.0;
     static ChunkCandidate candidates[MAX_CANDIDATE_CHUNKS];
     static int candidate_count = 0;
-    static int last_p, last_q, last_radius, last_heading;
+    static int last_p, last_q, last_radius, last_heading, last_ortho;
     static bool candidates_valid = false;
     int heading = (int)floorf((s->rx + PI / 16) / (PI / 8));
     bool rebuild_candidates = !candidates_valid || center_p != last_p ||
-        center_q != last_q || g->create_radius != last_radius || heading != last_heading;
+        center_q != last_q || g->create_radius != last_radius || heading != last_heading ||
+        g->ortho != last_ortho;
     if (rebuild_candidates) {
         candidate_count = 0;
         candidates_valid = true;
         last_p = center_p; last_q = center_q;
         last_radius = g->create_radius; last_heading = heading;
+        last_ortho = g->ortho;
+        float forward_x = sinf(heading * PI / 8);
+        float forward_z = -cosf(heading * PI / 8);
+        // Visit each coordinate once, near rings first. Skip corners that
+        // stay beyond the fog even from the nearest edge of the center chunk.
+        for (int r = 0; r <= g->create_radius && candidate_count < MAX_CANDIDATE_CHUNKS; r++) {
+            for (int dp = -r; dp <= r; dp++) {
+                for (int dq = -r; dq <= r; dq++) {
+                    if (MAX(ABS(dp), ABS(dq)) != r) continue;
+                    int dx = MAX(0, ABS(dp) - 1), dz = MAX(0, ABS(dq) - 1);
+                    float reach = g->create_radius + (float)CLOUD_DRIFT / CHUNK_SIZE;
+                    if (!g->ortho && dx * dx + dz * dz > reach * reach) continue;
+                    if (candidate_count == MAX_CANDIDATE_CHUNKS) break;
+                    float priority = sqrtf(dp * dp + dq * dq);
+                    if (r > 1) priority -= 0.55f * (dp * forward_x + dq * forward_z);
+                    candidates[candidate_count++] = (ChunkCandidate){
+                        center_p + dp, center_q + dq, priority
+                    };
+                }
+            }
+        }
+        sort_chunk_candidates(candidates, candidate_count);
+    }
 #else
     ChunkCandidate candidates[MAX_CANDIDATE_CHUNKS];
     int candidate_count = 0;
-#endif
 
     float sight_x, sight_y, sight_z;
     get_sight_vector(s->rx, s->ry, &sight_x, &sight_y, &sight_z);
@@ -1887,17 +1930,6 @@ void force_chunks(Player *player) {
         }
     }
 
-#ifdef __EMSCRIPTEN__
-    /* Browser builds do not use pthread workers; fill the rest incrementally. */
-    for (int dp = -g->create_radius; dp <= g->create_radius; ++dp) {
-        for (int dq = -g->create_radius; dq <= g->create_radius; ++dq) {
-            add_chunk_candidate(candidates, &candidate_count,
-                center_p + dp, center_q + dq,
-                sqrtf((float)(dp * dp + dq * dq)));
-        }
-    }
-#endif
-
     /*
      * Add chunks ahead of the crosshair. The small forward bias makes
      * forward chunks load before equally distant side/rear chunks.
@@ -1918,10 +1950,6 @@ void force_chunks(Player *player) {
                 const int p = ahead_p + side_p * side;
                 const int q = ahead_q + side_q * side;
 
-#ifdef __EMSCRIPTEN__
-                if (ABS(p - center_p) > g->create_radius ||
-                    ABS(q - center_q) > g->create_radius) continue;
-#endif
                 /*
                  * Slightly penalize side chunks; centerline chunks ahead
                  * should be requested first.
@@ -1937,87 +1965,96 @@ void force_chunks(Player *player) {
     }
 
     sort_chunk_candidates(candidates, candidate_count);
+#endif
 #ifdef __EMSCRIPTEN__
-    }
 
-    // Share one soft streaming budget across the main and inset views.
-    if (streamed_this_frame) return;
-    double deadline = emscripten_get_now() + 3.0;
-    Chunk *resync = NULL;
-    const ChunkCandidate *missing = NULL;
-    ChunkCandidate collision;
-    bool urgent = next_collision_chunk(&collision) &&
-        (!online_ready || syncing_chunk_count() < MAX_SYNCING_CHUNKS);
-    // Draw the spawn surface before filling the whole ring, unless the
-    // player is already approaching a missing collision boundary.
-    const float collision_margin = 4.0f;
-    if (urgent && collision.priority > collision_margin * collision_margin && player == g->players) {
-        Chunk *center = find_chunk(center_p, center_q);
-        if (center && !center->buffer && chunk_is_ready(center) &&
-            (!mesh.opaque || (meshing.p == center_p && meshing.q == center_q))) {
-            streamed_this_frame = true;
-            advance_mesh(center, deadline);
-            return;
-        }
-    }
-    if (urgent) {
-        resync = find_chunk(collision.p, collision.q);
-        if (!resync) missing = &collision;
-    }
-    if (!urgent && mesh.opaque) {
-        Chunk *chunk = find_chunk(meshing.p, meshing.q);
-        if (chunk && chunk_is_ready(chunk)) {
-            streamed_this_frame = true;
-            advance_mesh(chunk, deadline);
-            return;
-        }
-        if (chunk) chunk->dirty = true;
-        cancel_mesh();
-    }
-    Chunk *rebuild = NULL;
-    for (int i = 0; !urgent && i < candidate_count; ++i) {
-        Chunk *chunk = find_chunk(candidates[i].p, candidates[i].q);
-        if (!chunk) {
-            if (!missing) missing = &candidates[i];
-        } else if (chunk->dirty && chunk_is_ready(chunk)) {
-            if (!rebuild) rebuild = chunk;
-            if (!chunk->buffer && chunk_distance(chunk, center_p, center_q) <= 1) {
-                rebuild = chunk;
-                break;
+    // Spend leftover time on the next job rather than waiting for another
+    // animation frame. Leave room for the first step and cap GPU uploads.
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass && emscripten_get_now() + 0.5 >= deadline) break;
+        Chunk *resync = NULL;
+        const ChunkCandidate *missing = NULL;
+        ChunkCandidate collision;
+        bool urgent = next_collision_chunk(&collision) &&
+            (!online_ready || syncing_chunk_count() < MAX_SYNCING_CHUNKS);
+        // Draw the spawn surface before filling the whole ring, unless the
+        // player is already approaching a missing collision boundary.
+        const float collision_margin = 4.0f;
+        if (urgent && collision.priority > collision_margin * collision_margin && player == g->players) {
+            Chunk *center = find_chunk(center_p, center_q);
+            if (center && !center->buffer && chunk_is_ready(center) &&
+                (!mesh.opaque || (meshing.p == center_p && meshing.q == center_q))) {
+                streamed_this_frame = true;
+                advance_mesh(center, deadline);
+                if (mesh.opaque) return;
+                continue;
             }
-        } else if (!resync && chunk->needs_resync && online_ready) {
-            resync = chunk;
         }
-    }
+        if (urgent) {
+            resync = find_chunk(collision.p, collision.q);
+            if (!resync) missing = &collision;
+        }
+        if (!urgent && mesh.opaque) {
+            Chunk *chunk = find_chunk(meshing.p, meshing.q);
+            if (chunk && chunk_is_ready(chunk)) {
+                streamed_this_frame = true;
+                advance_mesh(chunk, deadline);
+                if (mesh.opaque) return;
+                continue;
+            }
+            if (chunk) chunk->dirty = true;
+            cancel_mesh();
+        }
+        Chunk *rebuild = NULL;
+        for (int i = 0; !urgent && i < candidate_count; ++i) {
+            Chunk *chunk = find_chunk(candidates[i].p, candidates[i].q);
+            if (!chunk) {
+                // Finish an in-range partial map even when the camera turns.
+                if (!missing || (terrain.data && terrain.dx == candidates[i].p * CHUNK_SIZE - 1 &&
+                    terrain.dz == candidates[i].q * CHUNK_SIZE - 1)) missing = &candidates[i];
+            } else if (chunk->dirty && chunk_is_ready(chunk)) {
+                if (!rebuild) rebuild = chunk;
+                if (!chunk->buffer && chunk_distance(chunk, center_p, center_q) <= 1) {
+                    rebuild = chunk;
+                    break;
+                }
+            } else if (!resync && chunk->needs_resync && online_ready) {
+                resync = chunk;
+            }
+        }
 
-    if (rebuild) {
-        streamed_this_frame = true;
-        advance_mesh(rebuild, deadline);
-    } else if (resync && syncing_chunk_count() < MAX_SYNCING_CHUNKS) {
-        Chunk *chunk = resync;
-        streamed_this_frame = true;
-        if (!prepare_terrain(chunk->p, chunk->q, deadline)) return;
-        if (mesh.opaque && meshing.p == chunk->p && meshing.q == chunk->q) cancel_mesh();
-        chunk->needs_resync = 0;
-        if (chunk->lights.size) dirty_light_neighbors(chunk);
-        map_free(&chunk->map);
-        map_free(&chunk->lights);
-        sign_list_free(&chunk->signs);
-        sign_list_alloc(&chunk->signs, 16);
-        chunk->map = terrain;
-        terrain = (Map){0};
-        map_alloc(&chunk->lights, chunk->p * CHUNK_SIZE - 1, WORLD_MIN_Y,
-            chunk->q * CHUNK_SIZE - 1, 0xf);
-        load_chunk_maps(chunk);
-        dirty_chunk(chunk);
-        chunk->sync_pending = 1;
-        client_chunk(chunk->p, chunk->q, -1);
-    } else if (missing && g->chunk_count < MAX_CHUNKS) {
-        if (g->mode == MODE_ONLINE && online_ready &&
-            syncing_chunk_count() >= MAX_SYNCING_CHUNKS) return;
-        streamed_this_frame = true;
-        if (!prepare_terrain(missing->p, missing->q, deadline)) return;
-        create_candidate_chunk(missing->p, missing->q);
+        if (rebuild) {
+            streamed_this_frame = true;
+            advance_mesh(rebuild, deadline);
+            if (mesh.opaque) return;
+        } else if (resync && syncing_chunk_count() < MAX_SYNCING_CHUNKS) {
+            Chunk *chunk = resync;
+            streamed_this_frame = true;
+            if (!prepare_terrain(chunk->p, chunk->q, deadline)) return;
+            if (mesh.opaque && meshing.p == chunk->p && meshing.q == chunk->q) cancel_mesh();
+            chunk->needs_resync = 0;
+            if (chunk->lights.size) dirty_light_neighbors(chunk);
+            map_free(&chunk->map);
+            map_free(&chunk->lights);
+            sign_list_free(&chunk->signs);
+            sign_list_alloc(&chunk->signs, 16);
+            chunk->map = terrain;
+            terrain = (Map){0};
+            map_alloc(&chunk->lights, chunk->p * CHUNK_SIZE - 1, WORLD_MIN_Y,
+                chunk->q * CHUNK_SIZE - 1, 0xf);
+            load_chunk_maps(chunk);
+            dirty_chunk(chunk);
+            chunk->sync_pending = 1;
+            client_chunk(chunk->p, chunk->q, -1);
+        } else if (missing && g->chunk_count < MAX_CHUNKS) {
+            if (g->mode == MODE_ONLINE && online_ready &&
+                syncing_chunk_count() >= MAX_SYNCING_CHUNKS) return;
+            streamed_this_frame = true;
+            if (!prepare_terrain(missing->p, missing->q, deadline)) return;
+            create_candidate_chunk(missing->p, missing->q);
+        } else {
+            break;
+        }
     }
 #else
     int created = 0;
@@ -2455,7 +2492,8 @@ int render_chunks(Attrib *attrib, Player *player) {
     glUniform1i(attrib->sampler, 0);
     glUniform1i(attrib->extra1, 2);
     glUniform1f(attrib->extra2, light);
-    glUniform1f(attrib->extra3, g->render_radius * CHUNK_SIZE * (1.0f - 0.38f * atmosphere.storm));
+    float fog_distance = g->render_radius * CHUNK_SIZE * (1.0f - 0.38f * atmosphere.storm);
+    glUniform1f(attrib->extra3, fog_distance);
     glUniform2f(attrib->weather, atmosphere.storm, atmosphere.celebration);
     int held = player == g->players && g->item_index >= 0 && g->item_index < inventory_item_count
         ? inventory_items[g->item_index] : 0;
@@ -2464,7 +2502,7 @@ int render_chunks(Attrib *attrib, Player *player) {
     glUniform1f(attrib->timer, time_of_day());
     double now = glfwGetTime();
     glUniform1f(attrib->extra5, fmod(now, 20.0));
-    const int drift = 12;
+    const int drift = CLOUD_DRIFT;
     glUniform2f(attrib->cloud_offset, drift * sin(now / 48.0), drift * cos(now / 48.0));
     begin_chunks(attrib);
     for (int i = 0; i < g->chunk_count; i++) {
@@ -2475,6 +2513,10 @@ int render_chunks(Attrib *attrib, Player *player) {
         if (chunk_distance(chunk, p, q) > g->render_radius) {
             continue;
         }
+#ifdef __EMSCRIPTEN__
+        float range = fog_distance + (chunk->maxy >= 128 ? drift : 0);
+        if (!g->ortho && chunk_distance_squared(s, chunk->p, chunk->q) > range * range) continue;
+#endif
         if (!chunk_visible(
             planes, chunk->p, chunk->q, chunk->miny, chunk->maxy, chunk->maxy >= 128 ? drift : 0))
         {
@@ -5103,19 +5145,13 @@ int main(int argc, char **argv) {
     EM_ASM(Module.applyPendingRewardAddress(););
 #endif
 
+    g->sign_radius = RENDER_SIGN_RADIUS;
+#ifdef __EMSCRIPTEN__
+    browser_view_distance(EM_ASM_INT(return window.matchMedia('(pointer: coarse)').matches;));
+#else
     g->create_radius = CREATE_CHUNK_RADIUS;
     g->render_radius = RENDER_CHUNK_RADIUS;
     g->delete_radius = DELETE_CHUNK_RADIUS;
-    g->sign_radius = RENDER_SIGN_RADIUS;
-#ifdef __EMSCRIPTEN__
-    g->create_radius = 4;
-    g->render_radius = 4;
-    g->delete_radius = 6;
-    if (EM_ASM_INT(return window.matchMedia('(pointer: coarse)').matches;)) {
-        g->create_radius = 3;
-        g->render_radius = 3;
-        g->delete_radius = 5;
-    }
 #endif
 
 #ifndef __EMSCRIPTEN__
