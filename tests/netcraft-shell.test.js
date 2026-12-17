@@ -39,7 +39,8 @@ test('Bag sends shaped recipes and scoped chest actions without minting local it
   const find = text => nodes().find(el => el.textContent === text);
   Module.survivalPacket('recipe,5:0:0:0,8,4');
   Module.survivalPacket('items,5:1,,-1,-1,0');
-  getElementById('survival-open').click();
+  assert.doesNotMatch(shell, /id="(?:survival-open|action-tool)"/);
+  getElementById('sv-refresh').click();
   Module.openSurvival();
   Module.survivalPacket('station,0,0,0,0,');
   Module.survivalPacket('items,5:1,,-1,-1,0');
@@ -94,7 +95,6 @@ test('Bag sends shaped recipes and scoped chest actions without minting local it
   assert.equal(sent.pop(), 'craft,5:0:8:0');
   Module.survivalPacket('reset');
   assert.equal(getElementById('survival').open, false);
-  assert.equal(getElementById('survival-open').hidden, true);
   Module.openSurvival();
   assert.equal(find('Log × 1'), undefined);
 });
@@ -599,5 +599,13 @@ test('touch block cycling continues outside the HUD when pointer capture fails',
   dispatch('pointermove', 3, 0);
   assert.deepEqual(calls.at(-1), ['touch_scroll_items', [2]]);
   assert.equal(warnings.length, 2);
+  dispatch('pointerup', 3, 0);
+  const shortcuts = [];
+  context.Module.gameShortcut = key => shortcuts.push(key);
+  for (const [type, clientX] of [['pointerup', 99], ['pointerup', 40], ['pointercancel', 100]]) {
+    strip.listeners.pointerdown({ pointerType: 'touch', pointerId: 4, clientX: 100, clientY: 100 });
+    listeners[type].forEach(fn => fn({ type, pointerId: 4, clientX, clientY: 100 }));
+  }
+  assert.deepEqual(shortcuts, ['q', 'b']);
   assert.doesNotMatch(shell, /id="mobile-chat"|id="touch-chat"/);
 });

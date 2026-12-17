@@ -4,8 +4,8 @@
 // app parameters
 #define DEBUG true
 #define FULLSCREEN false
-#define WINDOW_WIDTH 1024
-#define WINDOW_HEIGHT 768
+#define WINDOW_WIDTH 1280
+#define WINDOW_HEIGHT 960
 #define VSYNC true
 #define SCROLL_THRESHOLD 5.0
 #define SCROLL_ITEM_INTERVAL 0.12

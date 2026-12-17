@@ -1,5 +1,6 @@
 .env
 data
 NetCraft/server/target/
+NetCraft/textures/craft.png
 node_modules/
 dist/

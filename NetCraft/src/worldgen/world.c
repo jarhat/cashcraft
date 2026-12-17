@@ -160,7 +160,11 @@ static float valley(int x, int z) {
     float hills = simplex2(x * .003f, z * .003f, 4, .5f, 2);
     float ridge = simplex2(-x * .0015f, -z * .0015f, 2, .4f, 2);
     float upland = 12 + hills * (33 + 82 * ridge * ridge);
-    return lake_level + upland * smooth((distance - width) / 92);
+    float rise = smooth((distance - width) / 92);
+    // Fade ridges in above the floodplain, without cutting the river channel.
+    float spine = 1 - fabsf(2 * simplex2(x * .008f, z * .005f, 2, .35f, 2) - 1);
+    float relief = smooth((ridge - .32f) * 2) * spine * spine;
+    return lake_level + rise * (upland + 14 * rise * relief);
 }
 
 static int sample_surface(int x, int z, Biome *biome, int *water, float *tree_threshold) {
@@ -259,7 +263,7 @@ void create_world(int p, int q, world_func func, void *arg) {
                 );
             } else if (biome == Biome_TAIGA) {
                 generateTaiga(
-                    dx, dz, x, z, 32, surface + 1, flag, func, arg
+                    dx, dz, x, z, 32, surface + 1, flag, frontier(x, z) >= 1, func, arg
                 );
             }
 

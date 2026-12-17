@@ -20,17 +20,13 @@
       #loading-progress[hidden] { display: none; }
       /* Emscripten soft fullscreen sets inline display:none on canvas siblings. */
       #survival[open], #mob-inspector[open], #mob-focus:not([hidden]),
-      #survival-open:not([hidden]), #action-tool:not([hidden]), #action-streak,
+      #action-streak,
       #challenge-world-view:not([hidden]) { display: block !important; }
       #sound-toggle:not([hidden]) { display: grid !important; }
-      #survival-open, #action-tool, #survival button, #survival select {
+      #survival button, #survival select {
         min-height: 40px; padding: 6px 10px; border: 1px solid #568471; border-radius: 7px;
         color: #f0fff6; background: #1b3b36; font: inherit; cursor: pointer; touch-action: manipulation;
       }
-      #survival-open { position: fixed; top: 76px; right: max(8px, env(safe-area-inset-right));
-        z-index: 21; font-size: 14px; }
-      #action-tool { position: fixed; top: 121px; right: max(8px, env(safe-area-inset-right));
-        z-index: 21; font-size: 13px; }
       #action-streak { position: fixed; pointer-events: none; top: 50%; left: 50%; z-index: 4;
         width: 4px; height: 25px; background: #ffe793; opacity: 0; }
       #survival { color: #eaf8ef; background: #10231ff7; border: 1px solid #548871; border-radius: 12px;
@@ -41,7 +37,7 @@
       #survival header strong, #survival .sv-row span { flex: 1; }
       #survival h3, #survival strong { color: #93eeb5; margin: 12px 0 6px; }
       #survival .sv-row { padding: 4px 0; border-bottom: 1px solid #28443a; }
-      #survival button:hover, #survival-open:hover, #survival button:focus-visible { border-color: #93eeb5; background: #27554c; }
+      #survival button:hover, #survival button:focus-visible { border-color: #93eeb5; background: #27554c; }
       #survival button:disabled { opacity: .6; cursor: not-allowed; }
       #survival .sv-grid { display: grid; gap: 5px; margin: 8px 0; }
       #survival .sv-belt { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -1376,8 +1372,6 @@
         </g>
       </svg>
     </div>
-    <button id="survival-open" type="button" hidden>Bag · B</button>
-    <button id="action-tool" type="button" hidden title="Cycle action tool (Q)">Pickaxe · Q</button>
     <div id="action-streak" aria-hidden="true"></div>
     <dialog id="survival" aria-label="Survival inventory">
       <header>
@@ -1398,7 +1392,7 @@
     <div class="mobile-controls" aria-label="Touch controls">
       <button id="mobile-book" type="button" aria-label="Bestiary" title="Bestiary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14M5 9h4m-4 4h4m6-4h4m-4 4h4"/></svg></button>
       <div id="tutorial-look" class="tutorial-look" aria-hidden="true"></div>
-      <div id="block-scroll-strip" class="block-scroll-strip" aria-label="Drag up or down to change block"></div>
+      <div id="block-scroll-strip" class="block-scroll-strip" aria-label="Drag vertically to change block, tap to cycle tools, swipe left for Bag"></div>
       <div id="mobile-stick" class="mobile-stick" aria-label="Move"><svg class="mobile-stick-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><div id="mobile-stick-knob" class="mobile-stick-knob"></div><span id="tutorial-move" class="tutorial-move" aria-hidden="true"></span></div>
       <button id="mobile-mine" type="button" aria-label="Mine" title="Hold to mine"><img src="/pickaxe.svg" alt="" aria-hidden="true"></button>
       <button id="mobile-build" type="button" aria-label="Build" title="Build"><img src="/grass-block.svg" alt="" aria-hidden="true"></button>
@@ -1517,13 +1511,9 @@
       };
       (function() {
         const dialog = document.getElementById('survival');
-        const openButton = document.getElementById('survival-open');
-        const toolButton = document.getElementById('action-tool');
         const mine = document.getElementById('mobile-mine');
-        toolButton.addEventListener('click', () => Module.gameShortcut('q'));
         Module.showActionTool = function(tool) {
           const name = ['Pickaxe', 'Bow', 'Gatling'][tool];
-          toolButton.textContent = `${name} · Q`;
           mine.title = ['Hold to mine', 'Shoot one arrow', 'Hold for rapid fire'][tool];
           mine.setAttribute('aria-label', mine.title);
           mine.querySelector('img').hidden = !!tool;
@@ -1721,8 +1711,6 @@
           const [type, a, b, c, d, e] = packet.split(',');
           switch (type) {
             case 'reset':
-              openButton.hidden = true;
-              toolButton.hidden = true;
               if (dialog.open) dialog.close();
               body.replaceChildren();
               carried = {};
@@ -1750,14 +1738,11 @@
               return;
             case 'items':
               carried = stacks(a); pack = stacks(b); tools = [+c, +d]; equipped = +e;
-              openButton.hidden = false;
-              toolButton.hidden = false;
               render();
               return;
             case 'error': status.textContent = a;
           }
         };
-        openButton.addEventListener('click', () => command('open'));
         document.getElementById('sv-refresh').addEventListener('click', () => command('open'));
         document.getElementById('sv-close').addEventListener('click', () => Module.closeGameDialog(dialog));
         for (const type of ['mousedown', 'mouseup', 'wheel', 'touchstart', 'touchmove']) {
@@ -2245,7 +2230,7 @@
                   if (event.cancelable) event.preventDefault();
                   for (var i = 0; i < event.changedTouches.length; i++) {
                     var touch = event.changedTouches[i];
-                    binding[1]({ pointerId: touch.identifier, clientX: touch.clientX,
+                    binding[1]({ type: event.type, pointerId: touch.identifier, clientX: touch.clientX,
                       clientY: touch.clientY, touchFallback: true });
                   }
                 }, { passive: false });
@@ -2269,17 +2254,23 @@
           window.addEventListener('resize', layoutBlockHud);
           var scrollStrip = document.getElementById('block-scroll-strip');
           var scrollPointer = null;
+          var startX, startY, dragged;
           var scrollAnchorY = 0;
           var SCROLL_STEP_PX = 42;
           function startBlockScroll(event) {
             if (scrollPointer !== null || (!event.touchFallback && event.pointerType !== 'touch')) return;
             scrollPointer = event.pointerId;
+            startX = event.clientX;
+            startY = event.clientY;
+            dragged = false;
             scrollAnchorY = event.clientY;
             if (!event.touchFallback) capturePointer(scrollStrip, scrollPointer);
           }
           function moveBlockScroll(event) {
             if (event.pointerId !== scrollPointer) return;
+            if (!dragged && Math.abs(event.clientX - startX) > Math.abs(event.clientY - startY)) return;
             var delta = scrollAnchorY - event.clientY;
+            if (Math.abs(delta) > 10) dragged = true;
             var steps = Math.trunc(delta / SCROLL_STEP_PX);
             if (steps !== 0) {
               scrollAnchorY -= steps * SCROLL_STEP_PX;
@@ -2287,7 +2278,13 @@
             }
           }
           function endBlockScroll(event) {
-            if (event.pointerId === scrollPointer) scrollPointer = null;
+            if (event.pointerId !== scrollPointer) return;
+            scrollPointer = null;
+            if (dragged || !['touchend', 'pointerup'].includes(event.type)) return;
+            var dx = event.clientX - startX;
+            var dy = event.clientY - startY;
+            if (dx < -42 && -dx > Math.abs(dy)) Module.gameShortcut('b');
+            else if (Math.hypot(dx, dy) <= 10) Module.gameShortcut('q');
           }
           if (window.PointerEvent) {
             scrollStrip.addEventListener('pointerdown', startBlockScroll);

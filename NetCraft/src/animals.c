@@ -307,7 +307,7 @@ static void animal_part(float *data, float x, float y, float z,
                         float sx, float sy, float sz, int block) {
     float ao[6][4] = {{0}};
     float light[6][4] = {{0}};
-    make_cube(data, ao, light, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0.5, block);
+    make_cube(data, ao, light, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0.5, block, false);
     for (int i = 0; i < 36; ++i) {
         data[i * 10] = data[i * 10] * sx + x;
         data[i * 10 + 1] = data[i * 10 + 1] * sy + y;

@@ -64,7 +64,10 @@ static int tool_vertices(float *vertices, int palette) {
                 float *vertex = vertices + count++ * PICKAXE_VERTEX_COMPONENTS;
                 vertex[0] = (col + corners[i][0]) / PICKAXE_GRID;
                 vertex[1] = (row + corners[i][1]) / PICKAXE_GRID;
-                for (int j = 0; j < 3; j++) vertex[2 + j] = colors[palette][pixel][j];
+                float shade = 1.0f + .12f * (corners[i][1] - corners[i][0]);
+                for (int j = 0; j < 3; j++) {
+                    vertex[2 + j] = fminf(1.0f, colors[palette][pixel][j] * shade);
+                }
             }
         }
     }
