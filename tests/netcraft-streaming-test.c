@@ -17,6 +17,13 @@ int db_get_key(int p, int q) { return 0; }
 void client_chunk(int p, int q, int key) {}
 void client_send(char *data) {}
 void del_buffer(GLuint buffer) {}
+static int floor_draws, far_draws;
+void draw_chunk(Attrib *attrib, Chunk *chunk) {
+    State *s = &g->players->state;
+    int distance = chunk_distance(chunk, chunked(s->x), chunked(s->z));
+    if (distance == 0) floor_draws++;
+    if (distance == horizon_radius) far_draws++;
+}
 GLuint gen_buffer(GLsizei size, GLfloat *data) {
     assert(size && data);
     return 1;
@@ -65,6 +72,58 @@ static void check_mesh_border(Chunk *center) {
     assert(!memcmp(compact.data, full.data, compact.faces * 40 * sizeof(float)));
     free(compact.data);
     free(full.data);
+}
+
+static void check_preview(bool touch, int radius) {
+    browser_view_distance(touch);
+    assert(horizon_radius == radius);
+    State *s = &g->players->state;
+    *s = (State){.x = -15, .z = 15, .y = 80};
+    float planes[6][4] = {{0}};
+    planes[0][3] = -1; // Reject everything outside the protected floor ring.
+    travel_x = 40;
+    for (int i = 0; i < 240; i++) {
+        s->x += 40.0f / 30;
+        update_horizon(g->players, planes, radius);
+        floor_draws = 0;
+        draw_horizon(NULL, g->players, planes, radius, radius * CHUNK_SIZE);
+        assert(floor_draws == 1);
+        assert(g->chunk_count == 0);
+    }
+    planes[0][3] = 0;
+    for (int i = 0; i < 160; i++) update_horizon(g->players, planes, radius);
+    far_draws = 0;
+    draw_horizon(NULL, g->players, planes, radius, radius * CHUNK_SIZE);
+    assert(far_draws > 0);
+    prepare_spawn(g->players);
+    Chunk *chunk = find_chunk(chunked(s->x), chunked(s->z));
+    assert(chunk && chunk->sync_pending);
+    chunk->buffer = 1;
+    update_horizon(g->players, planes, radius);
+    floor_draws = 0;
+    draw_horizon(NULL, g->players, planes, radius, radius * CHUNK_SIZE);
+    assert(floor_draws == 0);
+    delete_all_chunks();
+    assert(!horizon_slot(chunked(s->x), chunked(s->z))->buffer);
+}
+
+static void check_fast_travel(void) {
+    browser_view_distance(false);
+    State *s = &g->players->state;
+    *s = (State){.x = 15, .z = 15};
+    prepare_spawn(g->players);
+    travel_x = 40;
+    ChunkCandidate next;
+    assert(next_collision_chunk(&next) && next.p == 1 && next.q == 0);
+    for (int i = 0; i < 240; i++) {
+        frame();
+        s->x += 40.0f / 30;
+        Chunk *floor = find_chunk(chunked(s->x + 0.25f), 0);
+        assert(floor && chunk_is_ready(floor));
+        assert(map_get(&floor->map, roundf(s->x + 0.25f), WORLD_MIN_Y, 15) == Item_BEDROCK);
+        delete_chunks();
+    }
+    delete_all_chunks();
 }
 
 static void check_horizon(bool touch, int radius) {
@@ -164,7 +223,10 @@ int main(void) {
     }
     assert(chunk_is_ready(neighbor));
     delete_all_chunks();
-    assert(!terrain.data && !mesh.opaque && !mesh_snapshot.data);
+    assert(!terrain.blocks && !mesh.opaque && !mesh_snapshot.blocks);
     check_horizon(true, 4);
     check_horizon(false, 6);
+    check_preview(true, 8);
+    check_preview(false, 12);
+    check_fast_travel();
 }

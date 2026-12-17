@@ -115,9 +115,18 @@ void mat_apply(float *data, float *matrix, int count, int offset, int stride) {
     }
 }
 
+static float far_plane(int radius) {
+#ifdef __EMSCRIPTEN__
+    // All passes sharing the depth buffer need the same projection, even
+    // when only the terrain pass draws the distant surface.
+    radius = MAX(radius, HORIZON_RADIUS);
+#endif
+    return radius * CHUNK_SIZE + 64;
+}
+
 void frustum_planes(float planes[6][4], int radius, float *matrix) {
     float znear = 0.125;
-    float zfar = radius * 32 + 64;
+    float zfar = far_plane(radius);
     float *m = matrix;
     planes[0][0] = m[3] + m[0];
     planes[0][1] = m[7] + m[4];
@@ -217,7 +226,7 @@ void set_matrix_3d(
     float b[16];
     float aspect = (float)width / height;
     float znear = 0.125;
-    float zfar = radius * 32 + 64;
+    float zfar = far_plane(radius);
     mat_identity(a);
     mat_translate(b, -x, -y, -z);
     mat_multiply(a, b, a);

@@ -5,6 +5,7 @@
 #define DEEP_BEDROCK_Y (-24)
 #define WORLD_SPAWN_X (-72)
 #define WORLD_MAX_Y 255
+#define WORLD_LAKE_LEVEL 43
 
 typedef enum {
     Biome_TEMPERATE,
